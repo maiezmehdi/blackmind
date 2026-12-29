@@ -2,7 +2,7 @@ import { BlockType, ContentBlock, Course, Lesson, Module } from '../types';
 import { uid } from '../lib/b';
 import { blockText, flat, questionsOf } from '../lib/course';
 import { shrinkImage } from '../lib/images';
-import { parseJson, findYoutubeVideo, generateImage, generateText, TextOptions } from './ai';
+import { findYoutubeVideo, generateImage, generateText, parseJson, slowPictures, TextOptions } from './ai';
 
 // A course is written in two steps: a plan, then one call per lesson. Asking
 // for everything in a single answer left a few lines per lesson, because the
@@ -239,12 +239,17 @@ export const pool = async <T,>(items: T[], size: number, work: (item: T, i: numb
 // Pictures share one look: the black, white and light of the brand.
 const COVER = 'Black and white studio photograph, deep black background, one soft light from the upper left, a single strong subject made of simple volumes, minimal, fine grain, no text, no people.';
 const PHOTO = 'Editorial photograph, restrained neutral tones, dark background, soft directional light, one clear subject, no text. Use colour only if the subject cannot be understood without it.';
-export const drawImage = async (prompt: string, ratio = '16:9', variant = 0): Promise<string> =>
-  shrinkImage(await generateImage(`${prompt} ${PHOTO}`, ratio, variant));
+export const drawImage = async (prompt: string, variant = 0, first = false): Promise<string> =>
+  shrinkImage(await generateImage(`${prompt} ${PHOTO}`, '16:9', variant, first));
 export const drawCover = async (prompt: string, variant = 0): Promise<string> =>
-  shrinkImage(await generateImage(`${prompt} ${COVER}`, '16:9', variant), 1400, 0.82, true);
+  shrinkImage(await generateImage(`${prompt} ${COVER}`, '16:9', variant, true), 1400, 0.82, true);
 
 const needsMedia = (x: ContentBlock) => (x.type === 'image' && !x.value && !!x.prompt) || (x.type === 'video' && !!x.value?.query);
+
+// Pictures being prepared, so that none is asked for twice.
+const inHand = new Set<string>();
+// Pictures still missing from a course that was closed too early.
+export const missingMedia = (c: Course) => flat(c).flatMap(({ lesson }) => lesson.content.filter((x) => x.type === 'image' && needsMedia(x)).map((block) => ({ lessonId: lesson.id, block })));
 
 // Pictures share one queue, whichever lesson they belong to.
 let drawingNow = 0;
@@ -258,13 +263,15 @@ export const fillMedia = async (
   blocks: { lessonId: string; block: ContentBlock }[], lang: string, halted: () => boolean,
   onBlock: (lessonId: string, blockId: string, value: any) => void, onEach?: () => void,
 ): Promise<void> => {
-  await Promise.all(blocks.filter(({ block }) => needsMedia(block)).map(({ lessonId, block }) => turn(async () => {
-    if (halted()) return;
+  const todo = blocks.filter(({ block }) => needsMedia(block) && !inHand.has(block.id));
+  todo.forEach(({ block }) => inHand.add(block.id));
+  await Promise.all(todo.map(({ lessonId, block }) => turn(async () => {
     try {
+      if (halted()) return;
       const value = block.type === 'image' ? await drawImage(block.prompt!) : await findYoutubeVideo(block.value.query, lang);
       if (value && !halted()) onBlock(lessonId, block.id, value);
     } catch (e: any) { console.warn('[course] media skipped:', e?.message || e); }
-    onEach?.();
+    finally { inHand.delete(block.id); onEach?.(); }
   })));
 };
 
@@ -336,7 +343,7 @@ export const buildCourse = async (
   if (final && done >= 4) o.onFinal(final);
 
   // Slow pictures keep arriving after the course opens.
-  if (ready < media) {
+  if (ready < media && !slowPictures()) {
     o.onPhase('draw');
     await Promise.race([Promise.all(drawing), new Promise((r) => setTimeout(r, o.patience ?? 6000))]);
     o.signal.throwIfAborted();
@@ -447,7 +454,7 @@ export const refineBlock = async (block: ContentBlock, instruction: string, lang
   if (block.type === 'text') return { ...block, value: await refineText(block.value, instruction, lang) };
   if (block.type === 'image') {
     const prompt = `${block.prompt || block.caption || ''} ${instruction}`.trim();
-    return { ...block, prompt, value: await drawImage(prompt, '16:9', Date.now() % 100000) };
+    return { ...block, prompt, value: await drawImage(prompt, Date.now() % 100000, true) };
   }
   const data = await askJson(
     `You edit one element of a lesson. ${langRule(lang)} If the instruction is a translation, use the target language instead.\n${VOICE}\nKeep exactly the same JSON keys and types. Answer with JSON only: {"type":"${block.type}","value":{...}}`,
@@ -459,7 +466,7 @@ export const refineBlock = async (block: ContentBlock, instruction: string, lang
 };
 
 export const makeBlock = async (type: BlockType, topic: string, lesson: Lesson, courseTitle: string, lang: string): Promise<ContentBlock> => {
-  if (type === 'image') return { id: uid('b-'), type, prompt: topic, caption: '', value: await drawImage(topic) };
+  if (type === 'image') return { id: uid('b-'), type, prompt: topic, caption: '', value: await drawImage(topic, 0, true) };
   if (type === 'video') return { id: uid('b-'), type, value: (await findYoutubeVideo(topic, lang)) || { type: 'search-fallback', query: topic } };
   const context = lesson.content.filter((x) => x.type === 'text').map(blockText).join('\n').slice(0, 5000);
   const extra: Partial<Record<BlockType, string>> = {

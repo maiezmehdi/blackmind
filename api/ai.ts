@@ -7,7 +7,7 @@
 // Answers are streamed as server-sent events:
 //   {"text":"…"}      a piece of text, as it is written
 //   {"image":"data:…"} a picture
-//   {"error":"…","message":"…","wait":seconds}  no_key | busy | quota | failed
+//   {"error":"…","message":"…","wait":seconds}  no_key | no_image | busy | quota | failed
 //   {"done":true}
 export const config = { runtime: 'edge' };
 
@@ -34,10 +34,12 @@ const PATTERN: Record<Kind, RegExp> = {
 };
 const retired = new Set<string>();
 const plain = new Set<string>(); // models that refuse the thinking setting
-let imagesOffUntil = 0; // the key has no picture quota: do not ask every time
+// No picture quota or credit: do not ask again for every picture.
+let imagesOffUntil = 0;
+let lowCostOffUntil = 0;
 
 class AiError extends Error {
-  constructor(public code: 'no_key' | 'busy' | 'quota' | 'failed', message: string, public wait = 0) { super(message); }
+  constructor(public code: 'no_key' | 'no_image' | 'busy' | 'quota' | 'failed', message: string, public wait = 0) { super(message); }
 }
 
 const newest = async (kind: Kind, key: string): Promise<string | null> => {
@@ -167,20 +169,18 @@ const base64 = (buf: ArrayBuffer): string => {
 };
 
 const SIZES: Record<string, [number, number]> = { '16:9': [1280, 720], '9:16': [720, 1280], '4:3': [1024, 768], '3:4': [768, 1024], '1:1': [1024, 1024] };
-const AVOID = 'text, words, letters, writing, caption, watermark, logo, signature, infographic, diagram, poster, book cover, labels';
 
-// Free picture service, only when the key has no picture quota: a course
-// keeps its illustrations.
-const freeImage = async (prompt: string, ratio: string, variant: number, signal: AbortSignal): Promise<string> => {
+// Pollinations, with the account of the site: a fraction of a cent per
+// picture, much cheaper than Gemini. Needs credit on the account.
+const lowCost = async (key: string, prompt: string, ratio: string, variant: number, signal: AbortSignal): Promise<string> => {
   const [width, height] = SIZES[ratio];
-  let seed = variant;
-  for (const ch of prompt) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
-  const q = new URLSearchParams({ width: `${width}`, height: `${height}`, nologo: 'true', model: 'flux', seed: `${seed}`, negative: AVOID });
-  if (env('POLLINATIONS_API_KEY')) q.set('key', env('POLLINATIONS_API_KEY'));
-  const res = await fetch(`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.slice(0, 320))}?${q}`, { signal });
+  const q = new URLSearchParams({ model: 'zimage', width: `${width}`, height: `${height}`, seed: `${variant % 100000}` });
+  const res = await fetch(`https://gen.pollinations.ai/image/${encodeURIComponent(prompt.slice(0, 700))}?${q}`, { signal, headers: { Authorization: `Bearer ${key}` } });
   const type = res.headers.get('content-type') || '';
-  if (!res.ok || !type.startsWith('image/')) throw new AiError(res.status === 429 ? 'busy' : 'failed', `picture service ${res.status}`, 6);
-  return `data:${type.split(';')[0]};base64,${base64(await res.arrayBuffer())}`;
+  if (res.ok && type.startsWith('image/')) return `data:${type.split(';')[0]};base64,${base64(await res.arrayBuffer())}`;
+  const why = (await res.text().catch(() => '')).slice(0, 200);
+  if ([401, 402, 403].includes(res.status)) throw new AiError('no_image', why);
+  throw new AiError(res.status === 429 || res.status >= 500 ? 'busy' : 'failed', `pictures ${res.status} ${why}`, 5);
 };
 
 const draw = async (prompt: string, ratio: string, variant: number, signal: AbortSignal): Promise<string> => {
@@ -202,7 +202,14 @@ const draw = async (prompt: string, ratio: string, variant: number, signal: Abor
       console.warn('[ai] picture:', e?.message || e);
     }
   }
-  return freeImage(prompt, ratio, variant, signal);
+  // No paid way left: the page falls back on the free service by itself, whose
+  // limit is counted per visitor.
+  const other = env('POLLINATIONS_API_KEY');
+  if (!other || Date.now() < lowCostOffUntil) throw new AiError('no_image', 'no picture credit');
+  try { return await lowCost(other, prompt, ratio, variant, signal); } catch (e: any) {
+    if (e?.code === 'no_image') lowCostOffUntil = Date.now() + 5 * 60000;
+    throw e;
+  }
 };
 
 const video = async (query: string, language: string, signal: AbortSignal): Promise<string | null> => {

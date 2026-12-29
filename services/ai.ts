@@ -1,7 +1,7 @@
 // The browser side of the AI: every request goes to api/ai.ts, which holds the
 // keys and streams the answer back.
 
-export type AiCode = 'no_key' | 'busy' | 'quota' | 'failed';
+export type AiCode = 'no_key' | 'no_image' | 'busy' | 'quota' | 'failed';
 export class AiError extends Error {
   constructor(public code: AiCode, message: string, public wait = 0) { super(message); this.name = 'AiError'; }
 }
@@ -67,11 +67,58 @@ export const generateText = async (system: string, prompt: string, { json, maxTo
   return text;
 };
 
-export const generateImage = async (prompt: string, ratio = '4:3', variant = 0): Promise<string> => {
-  let image = '';
-  await call({ kind: 'image', prompt, ratio, variant }, undefined, (d) => { image = d.image || image; });
-  if (!image) throw new AiError('failed', 'no picture');
-  return image;
+// The free picture service gives one picture every 45 seconds. Requests take
+// their turn; one the author is waiting for goes first.
+const TURN = 47000;
+const SIZES: Record<string, [number, number]> = { '16:9': [1280, 720], '4:3': [1024, 768], '1:1': [1024, 1024] };
+let slowUntil = 0;
+export const slowPictures = (): boolean => Date.now() < slowUntil;
+let nextTurn = 0;
+let turning = false;
+const line: (() => Promise<void>)[] = [];
+const advance = async () => {
+  if (turning) return;
+  turning = true;
+  while (line.length) {
+    await pause(nextTurn);
+    const work = line.shift();
+    nextTurn = Date.now() + TURN;
+    await work?.();
+  }
+  turning = false;
+};
+const freeImage = (prompt: string, ratio: string, variant: number, first: boolean, tries = 3): Promise<string> => new Promise((resolve, reject) => {
+  const work = async () => {
+    try {
+      const [width, height] = SIZES[ratio] || SIZES['16:9'];
+      const q = new URLSearchParams({ width: `${width}`, height: `${height}`, seed: `${variant % 100000}`, nologo: 'true' });
+      const res = await fetch(`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.slice(0, 320))}?${q}`);
+      if (!res.ok || !res.headers.get('content-type')?.startsWith('image/')) throw new AiError('busy', `free picture ${res.status}`);
+      const blob = await res.blob();
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new AiError('failed', 'unreadable picture'));
+      reader.readAsDataURL(blob);
+    } catch (e) {
+      if (tries > 1) freeImage(prompt, ratio, variant, first, tries - 1).then(resolve, reject); else reject(e);
+    }
+  };
+  if (first) line.unshift(work); else line.push(work);
+  advance();
+});
+
+export const generateImage = async (prompt: string, ratio = '16:9', variant = 0, first = false): Promise<string> => {
+  if (!slowPictures()) {
+    let image = '';
+    try {
+      await call({ kind: 'image', prompt, ratio, variant }, undefined, (d) => { image = d.image || image; });
+      if (image) return image;
+    } catch (e: any) {
+      if (e?.code !== 'no_image') throw e;
+      slowUntil = Date.now() + 5 * 60000;
+    }
+  }
+  return freeImage(prompt, ratio, variant, first);
 };
 
 // A real, embeddable video on the subject, or null: the lesson then shows a

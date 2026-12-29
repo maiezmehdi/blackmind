@@ -43,8 +43,9 @@ are required.
    - **Output Directory:** `dist`
 2. Under **Project Settings → Environment Variables**, add:
    - `GEMINI_TEXT_KEY` = the Gemini key that writes
-   - `GEMINI_IMAGE_KEY` = the Gemini key that draws (billing required by Google;
-     without it a free picture service is used)
+   - `GEMINI_IMAGE_KEY` = the Gemini key that draws (billing required by Google), or
+     `POLLINATIONS_API_KEY` with credit, much cheaper; without either, a free
+     service gives one picture every 45 seconds
 3. Deploy.
 
 > The keys are read by the server functions in `api/` and never reach the

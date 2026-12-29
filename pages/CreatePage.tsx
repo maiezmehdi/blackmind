@@ -7,7 +7,8 @@ import { b, isCalm, nb } from '../lib/b';
 import { flat } from '../lib/course';
 import { keepText, readDraft, startDraft } from '../lib/draft';
 import { readText, writeText } from '../lib/storage';
-import { briefFor, courseFromPlan, detectLang, drawCover, EditOp, fillMedia, keepMedia, lessonAsText, makeBlock, Plan, planCourse, planEdit, pool, WRITERS, writeLesson } from '../services/courseBuilder';
+import { briefFor, courseFromPlan, detectLang, drawCover, EditOp, fillMedia, keepMedia, missingMedia, lessonAsText, makeBlock, Plan, planCourse, planEdit, pool, WRITERS, writeLesson } from '../services/courseBuilder';
+import { slowPictures } from '../services/ai';
 import { sendCourse } from '../services/sendCourse';
 import Composer from '../components/brand/Composer';
 import Mark from '../components/brand/Mark';
@@ -83,7 +84,7 @@ const CreatePage: React.FC = () => {
     patchSession(c.id, (x) => ({ build: x.build && { ...x.build, phase: 'end' } }));
     await new Promise((ok) => setTimeout(ok, isCalm() ? 200 : 1700));
     patchSession(c.id, { build: null, fresh: true });
-    say(c.id, { text: r.failed ? t('ui.readyBut', { n: r.failed }) : t('ui.ready', { n: r.written }), suggestions: [1, 2, 3].map((n) => t(`ui.next${n}`)) });
+    say(c.id, { text: `${r.failed ? t('ui.readyBut', { n: r.failed }) : t('ui.ready', { n: r.written })}${slowPictures() ? ` ${t('ui.picturesLater')}` : ''}`, suggestions: [1, 2, 3].map((n) => t(`ui.next${n}`)) });
     const mail = getSession(c.id)?.mail;
     if (mail?.state === 'armed') mailNow(c.id, mail, r.course);
   };
@@ -135,6 +136,8 @@ const CreatePage: React.FC = () => {
     if (!find(editId)) { if (!getSession(editId)) navigate('/courses', { replace: true }); return; }
     writeText(ACTIVE, editId);
     openSession(editId, { lang: find(editId)!.language || language });
+    const c = find(editId)!;
+    if (!getSession(editId)?.build && !c.demo) fillMedia(missingMedia(c), c.language || language, () => !find(editId), (l, k, value) => patchCourse(editId, (y) => mapBlock(y, l, k, (z) => (z.value ? z : { ...z, value }))));
   }, [draftId, editId, params]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useLayoutEffect(() => { const el = thread.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: isCalm() ? 'instant' as ScrollBehavior : 'smooth' }); }, [session?.msgs.length, session?.thinking, session?.mail?.state]);
