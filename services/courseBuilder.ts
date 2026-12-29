@@ -64,12 +64,31 @@ const readPlan = (p: any): Plan | null => {
 };
 
 // What can already be shown of a plan that is still being written.
-export interface Draft { text: string; titles: string[] }
+export interface Draft { text: string; title: string; description: string; modules: { title: string; lessons: string[] }[] }
 const unquote = (s: string): string => { try { return JSON.parse(`"${s.replace(/\\(u[\da-f]{0,3})?$/i, '')}"`); } catch { return ''; } };
-export const readDraftPlan = (raw: string): Draft => ({
-  text: unquote(/"commentary"\s*:\s*"((?:[^"\\]|\\.)*\\?)/.exec(raw)?.[1] || ''),
-  titles: [...raw.matchAll(/"title"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"goal"/g)].map((m) => unquote(m[1])).filter(Boolean),
-});
+export const readDraftPlan = (raw: string): Draft => {
+  const modules: Draft['modules'] = [];
+  for (const [, title, next] of raw.matchAll(/"title"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"(goal|lessons)"/g)) {
+    if (next === 'lessons') modules.push({ title: unquote(title), lessons: [] });
+    else if (unquote(title)) modules[modules.length - 1]?.lessons.push(unquote(title));
+  }
+  return {
+    text: unquote(/"commentary"\s*:\s*"((?:[^"\\]|\\.)*\\?)/.exec(raw)?.[1] || ''),
+    title: unquote(/"plan"\s*:\s*\{\s*"title"\s*:\s*"((?:[^"\\]|\\.)*\\?)/.exec(raw)?.[1] || ''),
+    description: unquote(/"description"\s*:\s*"((?:[^"\\]|\\.)*\\?)/.exec(raw)?.[1] || ''),
+    modules,
+  };
+};
+
+// The same for a lesson: the passage being written and the kinds of blocks so far.
+export interface LessonDraft { text: string; types: string[] }
+export const readDraftLesson = (raw: string): LessonDraft => {
+  const last = [...raw.matchAll(/"(?:value|content|instructions|solution|explanation)"\s*:\s*"((?:[^"\\]|\\.)*\\?)/g)].map((m) => m[1]).filter((x) => x.length > 12).pop() || '';
+  return {
+    text: unquote(last).replace(/^#+ .*(\n|$)/gm, '').replace(/^\s*(?:[-*]|\d+\.)\s+/gm, '').replace(/[*`$|]|^>\s?/gm, '').replace(/\s+/g, ' ').trim().slice(-420),
+    types: [...new Set([...raw.matchAll(/"type"\s*:\s*"(\w+)"/g)].map((m) => m[1]).filter((x) => TYPES.has(x as BlockType)))],
+  };
+};
 
 // Step 1. Either one useful question, or the full plan.
 export const planCourse = async (
@@ -156,7 +175,7 @@ export interface LessonBrief {
 }
 
 // Step 2. One lesson, in depth. A thin answer is sent back once.
-export const writeLesson = async (brief: LessonBrief, o: { lang: string; signal?: AbortSignal; instruction?: string; current?: string }): Promise<ContentBlock[]> => {
+export const writeLesson = async (brief: LessonBrief, o: { lang: string; signal?: AbortSignal; instruction?: string; current?: string; onText?: (raw: string) => void }): Promise<ContentBlock[]> => {
   const system = `You write one lesson of an online course that people would gladly pay for.
 ${langRule(o.lang)}
 ${VOICE}
@@ -186,7 +205,7 @@ Answer with JSON only: {"blocks":[ ... ]}`;
     o.instruction ? `The author asks for this change. Apply it, even where it goes against the usual length or shape, and keep the rest of the lesson:\n"${o.instruction}"` : '',
   ].filter(Boolean).join('\n\n');
 
-  let best = readBlocks(await askJson(system, user, { maxTokens: 24000, signal: o.signal }));
+  let best = readBlocks(await askJson(system, user, { maxTokens: 24000, signal: o.signal, onText: o.onText }));
   const thin = (l: ContentBlock[]) => words(l) < 480 || l.length < 6 || !l.some((x) => x.type === 'quiz');
   if (!o.instruction && thin(best)) {
     o.signal?.throwIfAborted();
@@ -278,10 +297,10 @@ export const fillMedia = async (
 
 export interface BuildEvents {
   onLessonStart: (id: string) => void;
+  onLessonText: (id: string, raw: string) => void; // the lesson as it is being written
   onLesson: (id: string, content: ContentBlock[] | null) => void; // null: could not be written
   onCover: (url: string) => void;
   onBlock: (lessonId: string, blockId: string, value: any) => void;
-  onMedia: (done: number, total: number) => void;
   onPhase: (phase: 'write' | 'draw') => void;
   onFinal: (content: ContentBlock[]) => void;
 }
@@ -300,7 +319,7 @@ export const buildCourse = async (
   const halted = () => open && o.signal.aborted;
   let media = 1;
   let ready = 0;
-  const arrived = () => { if (!halted()) o.onMedia(++ready, media); };
+  const arrived = () => { ready++; };
   const drawing: Promise<unknown>[] = [
     drawCover(plan.cover || plan.title).then((u) => { if (!halted()) o.onCover(u); }).catch((e) => console.warn('[course] cover skipped:', e?.message || e)).then(arrived),
   ];
@@ -309,7 +328,7 @@ export const buildCourse = async (
   const write = async ({ l, m, p, first }: typeof jobs[number]) => {
     o.onLessonStart(l.id);
     try {
-      const content = await writeLesson({ courseTitle: plan.title, level: plan.level, outline, module: m.title, title: l.title, goal: p.goal, ideas: p.ideas, video: p.video, source: o.source }, o);
+      const content = await writeLesson({ courseTitle: plan.title, level: plan.level, outline, module: m.title, title: l.title, goal: p.goal, ideas: p.ideas, video: p.video, source: o.source }, { lang: o.lang, signal: o.signal, onText: (raw) => o.onLessonText(l.id, raw) });
       if (o.signal.aborted) return;
       if (first) {
         content.unshift({
@@ -320,7 +339,6 @@ export const buildCourse = async (
       o.onLesson(l.id, content);
       const own = content.filter(needsMedia).map((block) => ({ lessonId: l.id, block }));
       media += own.length;
-      o.onMedia(ready, media);
       drawing.push(fillMedia(own, o.lang, halted, o.onBlock, arrived));
     } catch (e: any) {
       if (o.signal.aborted) return;

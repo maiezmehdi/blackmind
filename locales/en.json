@@ -423,18 +423,12 @@
     "changePartly": "Some of the changes didn’t go through. You can try again.",
     "undone": "I undid these changes.",
     "stoppedNothing": "Creation stopped. Your subject is kept.",
-    "now": {
-      "write": "Writing: {title}",
-      "draw": "Preparing images and videos",
-      "end": "It’s ready"
-    },
     "view": "View",
     "conversation": "Conversation",
     "theCourse": "The course",
     "editHello": "We’re working on \"{title}\". What would you like to change?",
     "retry": "Try again",
     "thinking": "Blackmind is thinking",
-    "willFill": "Each lesson will fill a floor.",
     "lessonsWritten": "Lessons written: {n} of {total}",
     "stop": "Stop",
     "message": "Message to Blackmind",
@@ -557,6 +551,14 @@
     "aiDay": "Today’s free AI allowance is used up. It refills every night.",
     "readNow": "Read meanwhile",
     "beingWritten": "Blackmind is writing this lesson. It will appear here.",
-    "picturesLater": "Free pictures arrive one by one, about every 45 seconds."
+    "picturesLater": "Free pictures arrive one by one, about every 45 seconds.",
+    "step": {
+      "plan": "The plan",
+      "lessons": "The lessons",
+      "media": "The pictures"
+    },
+    "planning": "Preparing the outline",
+    "planHere": "Answer the question and the outline is written here.",
+    "stepsLabel": "Creation steps"
   }
 }

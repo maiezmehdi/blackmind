@@ -13,30 +13,15 @@ import { sendCourse } from '../services/sendCourse';
 import Composer from '../components/brand/Composer';
 import Mark from '../components/brand/Mark';
 import Party from '../components/brand/Party';
-import Tower, { Floor } from '../components/brand/Tower';
 import { Bricks } from '../components/brand/Words';
 import Editor from '../components/create/Editor';
+import Live from '../components/create/Live';
 import { goBack, dropLesson, dropModule, insertLesson, mapBlock, mapLesson, mapModule, newLesson, newModule } from '../components/create/courseEdit';
 import { begin, Build, getSession, history, openSession, patchSession, renameSession, runBuild, say, Session, stopBuild, useSession } from '../components/create/session';
 import { mailError, MailCard, MailPlan, useContacts } from '../components/create/Sheets';
 import { DockSlot, useShell } from '../components/shell/ShellContext';
 
 const ACTIVE = 'blackmind_active_course_id';
-
-const floorsOf = (course: Course | undefined, x: Build | null): Floor[] => {
-  if (!course || !x) return Array.from({ length: 4 }, () => ({ label: '', p: 0 }));
-  const p = (id: string) => (x.done.includes(id) || x.failed.includes(id) ? 1 : x.busy.includes(id) ? 0.35 : 0);
-  const all = flat(course).filter((l) => x.done.includes(l.lesson.id) || x.failed.includes(l.lesson.id) || l.lesson.pending);
-  if (all.length <= 8) return all.map(({ lesson }) => ({ label: nb(lesson.title), p: p(lesson.id) }));
-  return course.modules.map((m) => {
-    const own = m.lessons.filter((l) => all.some((k) => k.lesson.id === l.id));
-    return { label: nb(m.title), p: own.length ? own.reduce((n, l) => n + p(l.id), 0) / own.length : 1 };
-  });
-};
-
-// While the plan is being written, its lessons take their floor one by one.
-const planFloors = (titles: string[] = []): Floor[] =>
-  Array.from({ length: Math.max(4, Math.min(8, titles.length)) }, (_, i) => ({ label: nb(titles.length > 8 ? titles[titles.length - 8 + i] : titles[i] || ''), p: 0 }));
 
 const CreatePage: React.FC = () => {
   const { courses, addCourse, patchCourse, deleteCourse, remixCourse, currentUser, language, t } = useCourseContext();
@@ -80,10 +65,7 @@ const CreatePage: React.FC = () => {
       say(c.id, { text: `${failure(r.error)} ${t('ui.planKept')}`, bad: true });
       return;
     }
-    // Let the eye open before showing the course.
-    patchSession(c.id, (x) => ({ build: x.build && { ...x.build, phase: 'end' } }));
-    await new Promise((ok) => setTimeout(ok, isCalm() ? 200 : 1700));
-    patchSession(c.id, { build: null, fresh: true });
+    patchSession(c.id, { build: null });
     say(c.id, { text: `${r.failed ? t('ui.readyBut', { n: r.failed }) : t('ui.ready', { n: r.written })}${slowPictures() ? ` ${t('ui.picturesLater')}` : ''}`, suggestions: [1, 2, 3].map((n) => t(`ui.next${n}`)) });
     const mail = getSession(c.id)?.mail;
     if (mail?.state === 'armed') mailNow(c.id, mail, r.course);
@@ -98,7 +80,7 @@ const CreatePage: React.FC = () => {
     say(id, { me: true, text: message });
     const ctrl = begin(id);
     try {
-      const reply = await planCourse(message, past, { lang, force: s.auto, source: s.source?.text, signal: ctrl.signal, onDraft: (draft) => patchSession(id, (x) => (x.draft?.text === draft.text && x.draft.titles.length === draft.titles.length ? {} : { draft })) });
+      const reply = await planCourse(message, past, { lang, force: s.auto, source: s.source?.text, signal: ctrl.signal, onDraft: (draft) => patchSession(id, (x) => (JSON.stringify(x.draft) === JSON.stringify(draft) ? {} : { draft })) });
       if (ctrl.signal.aborted) return;
       if (reply.commentary || !reply.plan) say(id, { text: reply.commentary || t('ui.tellMore'), suggestions: reply.plan ? undefined : reply.suggestions });
       patchSession(id, { thinking: false, draft: undefined });
@@ -141,6 +123,10 @@ const CreatePage: React.FC = () => {
   }, [draftId, editId, params]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useLayoutEffect(() => { const el = thread.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: isCalm() ? 'instant' as ScrollBehavior : 'smooth' }); }, [session?.msgs.length, session?.thinking, session?.mail?.state]);
+
+  // On a phone, the page of the course comes forward as soon as it has a plan.
+  const planned = !!session?.draft?.modules.length;
+  useEffect(() => { if (planned && !session?.auto) setTab('cours'); }, [planned]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const change = useCallback((f: (c: Course) => Course, undoText?: string) => {
     if (!editId) return;
@@ -241,7 +227,7 @@ const CreatePage: React.FC = () => {
     const past = history(getSession(id));
     const before = course;
     say(id, { me: true, text: message });
-    patchSession(id, { thinking: true, fresh: false });
+    patchSession(id, { thinking: true });
     setTab('chat');
     try {
       const reply = await planEdit(course, message, past, detectLang(message, course.language || language));
@@ -289,7 +275,7 @@ const CreatePage: React.FC = () => {
   const asking = !course;
   const total = x && course ? new Set([...x.done, ...x.failed, ...x.busy, ...flat(course).filter((l) => l.lesson.pending).map((l) => l.lesson.id)]).size : 0;
   const count = x ? x.done.length + x.failed.length : 0;
-  const now = !x ? '' : x.phase === 'write' ? t('ui.now.write', { title: x.writing }) : x.phase === 'draw' ? t('ui.now.draw') : t('ui.now.end');
+  const read = (lessonId?: string) => { if (!course) return; if (lessonId) patchCourse(course.id, (c) => ({ ...c, lastLessonId: lessonId })); go(`/learn/${course.id}`); };
 
   return (
     <div className={b('work wrap')} data-t={tab}>
@@ -326,21 +312,10 @@ const CreatePage: React.FC = () => {
       </section>
 
       <section className="bm-stage" aria-label={t('ui.theCourse')}>
-        {asking && (
-          <>
-            <div className="bm-stat"><div><p className="bm-big">{nb(session.topic)}</p><p className="bm-dim">{t('ui.willFill')}</p></div></div>
-            <Tower floors={planFloors(session.draft?.titles)} ears={[0, 0]} auto={session.auto} />
-          </>
-        )}
-        {course && x && (
-          <>
-            <div className="bm-stat"><div role="status"><p className="bm-big">{nb(now)}</p><p className="bm-dim">{nb(course.title)}</p></div></div>
-            <Tower floors={floorsOf(course, x)} ears={[Math.min(1, (x.media[0] / x.media[1]) * 2), x.phase === 'end' ? 1 : Math.max(0, (x.media[0] / x.media[1]) * 2 - 1)]} end={x.phase === 'end'} auto={session.auto} />
-          </>
-        )}
+        {(asking || x) && <Live session={session} course={course} onRead={read} />}
         {course && !x && (
           <Editor
-            course={course} lang={course.language || session.lang} busy={new Set(session.busy)} fresh={session.fresh} change={change}
+            course={course} lang={course.language || session.lang} busy={new Set(session.busy)} change={change}
             onWrite={async (ids) => { const n = await write(course.id, ids.map((lessonId) => ({ lessonId }))); if (n < ids.length) toast(t('ui.aiFailed')); }}
             onCover={() => redraw()} coverBusy={session.coverBusy} onPublish={publish}
           />
@@ -351,8 +326,8 @@ const CreatePage: React.FC = () => {
         {x ? (
           <div className={b('d-play solo')}>
             <div className="bm-mid"><span>{t('ui.lessonsWritten', { n: count, total })}</span><Bricks total={Math.max(1, total)} done={(i) => i < count} /></div>
-            {x.done.length > 0 && x.phase !== 'end' && course && <button className="bm-btn" onClick={() => go(`/learn/${course.id}`)}>{t('ui.readNow')}</button>}
-            <button className={b(x.done.length > 0 && x.phase !== 'end' ? 'btn soft' : 'btn')} onClick={halt} disabled={x.phase === 'end'}>{t('ui.stop')}</button>
+            {x.done.length > 0 && <button className="bm-btn" onClick={() => read()}>{t('ui.readNow')}</button>}
+            <button className={b(x.done.length > 0 ? 'btn soft' : 'btn')} onClick={halt}>{t('ui.stop')}</button>
           </div>
         ) : (
           <Composer

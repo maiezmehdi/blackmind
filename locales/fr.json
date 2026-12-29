@@ -423,18 +423,12 @@
     "changePartly": "Une partie des changements n’a pas abouti. Vous pouvez réessayer.",
     "undone": "J’ai annulé ces changements.",
     "stoppedNothing": "Création arrêtée. Votre sujet est gardé.",
-    "now": {
-      "write": "J’écris : {title}",
-      "draw": "Je prépare les images et les vidéos",
-      "end": "C’est prêt"
-    },
     "view": "Affichage",
     "conversation": "Conversation",
     "theCourse": "Le cours",
     "editHello": "On travaille sur « {title} ». Que voulez-vous changer ?",
     "retry": "Réessayer",
     "thinking": "Blackmind réfléchit",
-    "willFill": "Chaque leçon va remplir un étage.",
     "lessonsWritten": "Leçons écrites : {n} sur {total}",
     "stop": "Arrêter",
     "message": "Message à Blackmind",
@@ -557,6 +551,14 @@
     "aiDay": "Le quota gratuit de l’IA est épuisé pour aujourd’hui. Il se recharge chaque nuit.",
     "readNow": "Lire en attendant",
     "beingWritten": "Blackmind écrit cette leçon. Elle va apparaître ici.",
-    "picturesLater": "Les images gratuites arrivent une par une, environ toutes les 45 secondes."
+    "picturesLater": "Les images gratuites arrivent une par une, environ toutes les 45 secondes.",
+    "step": {
+      "plan": "Le plan",
+      "lessons": "Les leçons",
+      "media": "Les images"
+    },
+    "planning": "Je prépare le plan",
+    "planHere": "Répondez à la question, le plan s’écrit ici.",
+    "stepsLabel": "Étapes de la création"
   }
 }

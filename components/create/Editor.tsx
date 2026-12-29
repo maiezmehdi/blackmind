@@ -18,7 +18,6 @@ interface Props {
   course: Course;
   lang: string;
   busy: Set<string>; // lessons being written
-  fresh?: boolean;
   change: (f: (c: Course) => Course, undoText?: string) => void;
   onWrite: (ids: string[]) => void;
   onCover: () => void;
@@ -26,7 +25,7 @@ interface Props {
   onPublish: () => void;
 }
 
-const Editor: React.FC<Props> = ({ course, lang, busy, fresh, change, onWrite, onCover, coverBusy, onPublish }) => {
+const Editor: React.FC<Props> = ({ course, lang, busy, change, onWrite, onCover, coverBusy, onPublish }) => {
   const { remixCourse, t } = useCourseContext();
   const { go, toast } = useShell();
   const remove = useRemoveCourse();
@@ -145,7 +144,7 @@ const Editor: React.FC<Props> = ({ course, lang, busy, fresh, change, onWrite, o
   let n = -1;
   return (
     <>
-      <div className={b(`cov ${fresh ? '' : 'still'}`)}>
+      <div className="bm-cov">
         <Art course={course} />
         <div className="bm-tools">
           <button className="bm-btn" onClick={onCover} disabled={coverBusy}>{coverBusy ? <Loader2 size={20} className="bm-spin" /> : <Shuffle size={20} />}{t('common.generate')}</button>
@@ -179,7 +178,7 @@ const Editor: React.FC<Props> = ({ course, lang, busy, fresh, change, onWrite, o
                 const isOpen = open === l.id;
                 const writing = busy.has(l.id);
                 return (
-                  <div key={l.id} className={b(`les ${isOpen ? 'op' : ''} ${fresh ? 'in' : ''}`)}>
+                  <div key={l.id} className={b(`les ${isOpen ? 'op' : ''}`)}>
                     <div className="bm-lh">
                       <button
                         className="bm-grip" aria-label={t('ui.moveLesson', { title: l.title })} onPointerDown={(e) => grab(e, i)}
