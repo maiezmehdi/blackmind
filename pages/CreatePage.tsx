@@ -351,8 +351,8 @@ const CreatePage: React.FC = () => {
         {x ? (
           <div className={b('d-play solo')}>
             <div className="bm-mid"><span>{t('ui.lessonsWritten', { n: count, total })}</span><Bricks total={Math.max(1, total)} done={(i) => i < count} /></div>
-            {x.done.length > 0 && x.phase !== 'end' && course && <button className={b('btn soft')} onClick={() => go(`/learn/${course.id}`)}>{t('ui.readNow')}</button>}
-            <button className="bm-btn" onClick={halt} disabled={x.phase === 'end'}>{t('ui.stop')}</button>
+            {x.done.length > 0 && x.phase !== 'end' && course && <button className="bm-btn" onClick={() => go(`/learn/${course.id}`)}>{t('ui.readNow')}</button>}
+            <button className={b(x.done.length > 0 && x.phase !== 'end' ? 'btn soft' : 'btn')} onClick={halt} disabled={x.phase === 'end'}>{t('ui.stop')}</button>
           </div>
         ) : (
           <Composer

@@ -435,7 +435,7 @@
     "retry": "Try again",
     "thinking": "Blackmind is thinking",
     "willFill": "Each lesson will fill a floor.",
-    "lessonsWritten": "{n} of {total} lessons written",
+    "lessonsWritten": "Lessons written: {n} of {total}",
     "stop": "Stop",
     "message": "Message to Blackmind",
     "askChange": "Ask for a change…",

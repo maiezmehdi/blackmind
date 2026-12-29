@@ -435,7 +435,7 @@
     "retry": "Réessayer",
     "thinking": "Blackmind réfléchit",
     "willFill": "Chaque leçon va remplir un étage.",
-    "lessonsWritten": "{n} leçons écrites sur {total}",
+    "lessonsWritten": "Leçons écrites : {n} sur {total}",
     "stop": "Arrêter",
     "message": "Message à Blackmind",
     "askChange": "Demandez un changement…",
