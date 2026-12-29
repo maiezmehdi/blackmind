@@ -18,16 +18,20 @@ const imageKey = () => env('GEMINI_IMAGE_KEY') || env('GEMINI_API_KEY') || textK
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 type Kind = 'text' | 'image';
 
-// Google retires model names regularly. Try the configured name, then known
-// ones; if all are gone, ask which models this key can use and take the newest.
+// Measured on the free plan: the light models start in under a second and write
+// a lesson in 3 to 12 s, where the larger ones take 14 to 50 s and are often
+// refused ("high demand"). With a paid key, GEMINI_TEXT_MODEL can name another.
+// Google also retires names regularly: if all are gone, ask which models this
+// key can use and take the newest.
 const known = (kind: Kind): string[] => (kind === 'text'
-  ? [env('GEMINI_TEXT_MODEL'), 'gemini-3.6-flash', 'gemini-2.5-flash']
-  : [env('GEMINI_IMAGE_MODEL'), 'gemini-2.5-flash-image']).filter(Boolean);
+  ? [env('GEMINI_TEXT_MODEL'), 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash']
+  : [env('GEMINI_IMAGE_MODEL'), 'gemini-3.1-flash-image', 'gemini-2.5-flash-image']).filter(Boolean);
+// How long a model may stay silent before the next one is started beside it.
+const PATIENCE = 4000;
 const PATTERN: Record<Kind, RegExp> = {
   text: /^gemini-(\d+(?:\.\d+)?)-flash(-lite)?$/,
   image: /^gemini-(\d+(?:\.\d+)?)-flash(-lite)?-image(?:-preview)?$/,
 };
-const working: Partial<Record<Kind, string>> = {};
 const retired = new Set<string>();
 const plain = new Set<string>(); // models that refuse the thinking setting
 let imagesOffUntil = 0; // the key has no picture quota: do not ask every time
@@ -44,7 +48,7 @@ const newest = async (kind: Kind, key: string): Promise<string | null> => {
     .map((m: any) => String(m.name || '').replace(/^models\//, ''))
     .map((name: string) => ({ name, hit: PATTERN[kind].exec(name) }))
     .filter((x: any) => x.hit && !retired.has(x.name))
-    .sort((x: any, y: any) => (Number(y.hit[1]) * 10 - (y.hit[2] ? 1 : 0)) - (Number(x.hit[1]) * 10 - (x.hit[2] ? 1 : 0)))[0]?.name || null;
+    .sort((x: any, y: any) => Number(!!y.hit[2]) - Number(!!x.hit[2]) || Number(y.hit[1]) - Number(x.hit[1]))[0]?.name || null;
 };
 
 // Lessons need good writing, not long hidden reasoning: keeping it short is
@@ -52,7 +56,7 @@ const newest = async (kind: Kind, key: string): Promise<string | null> => {
 const thinking = (model: string): object => {
   if (plain.has(model)) return {};
   const version = Number(/^gemini-(\d+(?:\.\d+)?)/.exec(model)?.[1] || 0);
-  if (version >= 3) return { thinkingConfig: { thinkingLevel: 'low' } };
+  if (version >= 3) return { thinkingConfig: { thinkingLevel: /-lite/.test(model) ? 'minimal' : 'low' } };
   return version >= 2.5 ? { thinkingConfig: { thinkingBudget: 0 } } : {};
 };
 
@@ -73,36 +77,69 @@ const refusal = async (res: Response): Promise<AiError> => {
   return new AiError('failed', `${res.status} ${message}`);
 };
 
-const ask = async (kind: Kind, key: string, body: (model: string) => object, signal: AbortSignal): Promise<Response> => {
-  const run = async (model: string): Promise<Response | null> => {
-    for (let i = 0; i < 2; i++) {
-      const res = await fetch(`${API}/models/${model}:streamGenerateContent?alt=sse`, {
-        method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body(model)),
-      });
-      if (res.ok) { working[kind] = model; return res; }
-      if (res.status === 404) { retired.add(model); if (working[kind] === model) delete working[kind]; return null; }
-      if (res.status === 400 && kind === 'text' && !plain.has(model)) {
-        const copy = await res.clone().text();
-        if (/think/i.test(copy)) { plain.add(model); continue; }
-      }
-      throw await refusal(res);
+interface Answer { first: string; reader: ReadableStreamDefaultReader<string> }
+
+// Opens one model's answer, up to its first words.
+const openAnswer = async (kind: Kind, model: string, key: string, body: (model: string) => object, signal: AbortSignal): Promise<Answer> => {
+  for (let i = 0; ; i++) {
+    const res = await fetch(`${API}/models/${model}:streamGenerateContent?alt=sse`, {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body(model)),
+    });
+    if (res.ok) {
+      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+      const { value } = await reader.read();
+      return { first: value || '', reader };
     }
-    return null;
-  };
-  for (const model of [working[kind], ...known(kind)]) {
-    if (!model || retired.has(model)) continue;
-    const res = await run(model);
-    if (res) return res;
+    if (res.status === 404) { retired.add(model); throw new AiError('failed', `${model} retired`); }
+    if (res.status === 400 && kind === 'text' && i === 0 && /think/i.test(await res.clone().text())) { plain.add(model); continue; }
+    throw await refusal(res);
   }
-  const model = await newest(kind, key);
-  const res = model && await run(model);
-  if (!res) throw new AiError('failed', `no ${kind} model available`);
-  return res;
 };
 
+// The first model that starts to answer wins. The next one is started when the
+// previous one refuses, or stays silent too long.
+const ask = (kind: Kind, key: string, body: (model: string) => object, signal: AbortSignal): Promise<Answer> => new Promise((resolve, reject) => {
+  const line = known(kind).filter((m, i, l) => !retired.has(m) && l.indexOf(m) === i);
+  const running = new Map<string, AbortController>();
+  const errors: AiError[] = [];
+  let over = false;
+  let asked = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = (winner?: string) => { over = true; clearTimeout(timer); running.forEach((c, m) => { if (m !== winner) c.abort(); }); };
+  signal.addEventListener('abort', () => { const w = over; finish(); if (!w) reject(new AiError('failed', 'stopped')); running.forEach((c) => c.abort()); }, { once: true });
+  const next = async (): Promise<void> => {
+    clearTimeout(timer);
+    if (over) return;
+    let model: string | undefined | null = line.shift();
+    if (!model && !running.size && !asked && known(kind).every((m) => retired.has(m))) { asked = true; model = await newest(kind, key); }
+    if (!model) {
+      if (running.size) return;
+      finish();
+      // The most hopeful reason: a short wait beats an empty allowance.
+      const why = errors.filter((e) => e.code === 'busy').sort((x, y) => x.wait - y.wait)[0] || errors.find((e) => e.code === 'quota') || errors.find((e) => !/retired/.test(e.message)) || errors[0];
+      reject(why || new AiError('failed', `no ${kind} model available`));
+      return;
+    }
+    const name = model;
+    const ctrl = new AbortController();
+    running.set(name, ctrl);
+    if (kind === 'text') timer = setTimeout(next, PATIENCE);
+    openAnswer(kind, name, key, body, ctrl.signal).then((answer) => {
+      if (over) { ctrl.abort(); return; }
+      finish(name);
+      resolve(answer);
+    }, (e) => {
+      running.delete(name);
+      if (over) return;
+      errors.push(e instanceof AiError ? e : new AiError('busy', String(e?.message || e), 2));
+      next();
+    });
+  };
+  next();
+});
+
 // Reads Google's event stream and hands over each part.
-const parts = async (res: Response, each: (part: any) => void): Promise<string> => {
-  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+const parts = async ({ first, reader }: Answer, each: (part: any) => void): Promise<string> => {
   let rest = '';
   let end = '';
   const line = (s: string) => {
@@ -113,13 +150,12 @@ const parts = async (res: Response, each: (part: any) => void): Promise<string> 
     end = c?.finishReason || data.promptFeedback?.blockReason || end;
     for (const p of c?.content?.parts || []) if (!p.thought) each(p);
   };
-  for (;;) {
-    const { done, value } = await reader.read();
-    rest += value || '';
+  for (let chunk: { done: boolean; value?: string } = { done: false, value: first }; ; chunk = await reader.read()) {
+    rest += chunk.value || '';
     const lines = rest.split(/\r?\n/);
-    rest = done ? '' : lines.pop()!;
+    rest = chunk.done ? '' : lines.pop()!;
     lines.forEach(line);
-    if (done) return end;
+    if (chunk.done) return end;
   }
 };
 
