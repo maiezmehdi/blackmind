@@ -3,6 +3,9 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
+import './styles/bm.css';
+import { loadCourses } from './lib/storage';
+import { prepareCourses } from './store/useCourseStore';
 
 // After a new deploy, a tab left open from before still holds JS that
 // references the *previous* build's content-hashed chunk filenames (e.g.
@@ -25,8 +28,10 @@ if (!rootElement) {
 }
 
 const root = ReactDOM.createRoot(rootElement);
-root.render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+loadCourses().then((saved) => {
+  root.render(
+    <React.StrictMode>
+      <App initialCourses={prepareCourses(saved)} />
+    </React.StrictMode>
+  );
+});

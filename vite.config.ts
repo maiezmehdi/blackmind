@@ -23,6 +23,9 @@ export default defineConfig(({ mode }) => {
         // tried first for images, before the text keys above. Without it,
         // images just try the text keys directly, as before.
         'process.env.GEMINI_IMAGE_KEY': JSON.stringify(env.GEMINI_API_KEY || ''),
+        // Optional — force a model name. Without them the app picks one that works.
+        'process.env.GEMINI_TEXT_MODEL': JSON.stringify(env.GEMINI_TEXT_MODEL || ''),
+        'process.env.GEMINI_IMAGE_MODEL': JSON.stringify(env.GEMINI_IMAGE_MODEL || ''),
         // Qwen (OpenAI-compatible) — endpoint & model configurable.
         'process.env.QWEN_API_KEY': JSON.stringify(env.QWEN_API_KEY || ''),
         'process.env.QWEN_BASE_URL': JSON.stringify(env.QWEN_BASE_URL || 'https://openrouter.ai/api/v1'),

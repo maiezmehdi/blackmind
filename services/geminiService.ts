@@ -6,16 +6,47 @@
 import { GoogleGenAI, Modality } from '@google/genai';
 import { InferenceClient } from '@huggingface/inference';
 
-// Spelled-out language names read far more reliably than a bare 2-letter
-// code buried in a French-language prompt — gemini-2.0-flash was observed
-// ignoring a "détecte la langue..." instruction sitting mid-prompt and
-// defaulting to French regardless of the actual language param.
-const LANGUAGE_NAMES: Record<string, string> = { fr: 'French', en: 'English' };
-
 const GEMINI_KEYS = [process.env.GEMINI_KEY_1, process.env.GEMINI_KEY_2, process.env.GEMINI_KEY_3].filter(Boolean) as string[];
-// gemini-2.5-flash is no longer offered to new API keys; 2.0-flash is broadly
-// available and has a higher free daily quota (~200/day vs ~20).
-const GEMINI_MODEL = 'gemini-2.0-flash';
+// Google retires model names every few months (gemini-2.0-flash stopped on
+// 1 June 2026, which silently pushed every request to the backup provider).
+// So: try the configured name, then known ones, and if all are gone ask the
+// API which models this key can use and take the newest.
+type ModelKind = 'text' | 'image';
+const PREFERRED: Record<ModelKind, string[]> = {
+  text: [process.env.GEMINI_TEXT_MODEL || '', 'gemini-3.6-flash', 'gemini-2.5-flash'].filter(Boolean),
+  image: [process.env.GEMINI_IMAGE_MODEL || '', 'gemini-2.5-flash-image'].filter(Boolean),
+};
+const PATTERN: Record<ModelKind, RegExp> = {
+  text: /^gemini-(\d+(?:\.\d+)?)-flash(-lite)?$/,
+  image: /^gemini-(\d+(?:\.\d+)?)-flash(-lite)?-image(?:-preview)?$/,
+};
+const working: Partial<Record<ModelKind, string>> = {};
+const retired = new Set<string>();
+const isRetired = (e: any): boolean => e?.status === 404 || /\b404\b|NOT_FOUND|is not found|no longer available|not supported for generateContent/i.test(String(e?.message || e));
+
+const newestModel = async (ai: GoogleGenAI, kind: ModelKind): Promise<string | null> => {
+  const found: { name: string; rank: number }[] = [];
+  for await (const m of await ai.models.list({ config: { pageSize: 200 } })) {
+    const name = (m.name || '').replace(/^models\//, '');
+    const hit = PATTERN[kind].exec(name);
+    if (hit && !retired.has(name)) found.push({ name, rank: Number(hit[1]) * 10 - (hit[2] ? 1 : 0) });
+  }
+  return found.sort((x, y) => y.rank - x.rank)[0]?.name || null;
+};
+
+const withModel = async <T,>(ai: GoogleGenAI, kind: ModelKind, run: (model: string) => Promise<T>): Promise<T> => {
+  let last: any;
+  const known = [working[kind], ...PREFERRED[kind]].filter((m, i, l): m is string => !!m && l.indexOf(m) === i && !retired.has(m));
+  for (const model of known) {
+    try { const out = await run(model); working[kind] = model; return out; }
+    catch (e) { last = e; if (!isRetired(e)) throw e; retired.add(model); }
+  }
+  const model = await newestModel(ai, kind);
+  if (!model) throw last || new Error(`no ${kind} model available`);
+  const out = await run(model);
+  working[kind] = model;
+  return out;
+};
 
 // A key's free-tier text quota doesn't imply image quota — gemini-2.5-flash-image
 // is a separate, often zero-quota metric on a plain free-tier key (confirmed via
@@ -31,6 +62,8 @@ const QWEN_BASE = (process.env.QWEN_BASE_URL || 'https://openrouter.ai/api/v1').
 const QWEN_MODEL = process.env.QWEN_MODEL || 'openrouter/free';
 
 const YOUTUBE_KEY = process.env.YOUTUBE_API_KEY || '';
+
+export const hasTextProvider = (): boolean => GEMINI_KEYS.length > 0 || !!QWEN_KEY;
 
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000;
@@ -70,9 +103,9 @@ const DEFAULT_NEGATIVE = 'text, words, letters, writing, caption, subtitle, wate
 // 1/15s and nologo is silently ignored (watermark stays). With it, they're
 // attributed to the account (higher limits, watermark actually removed).
 const POLLINATIONS_KEY = process.env.POLLINATIONS_API_KEY || '';
-export const freeImageUrl = (prompt: string, w = 1280, h = 720, negative: string = DEFAULT_NEGATIVE): string => {
+export const freeImageUrl = (prompt: string, w = 1280, h = 720, negative: string = DEFAULT_NEGATIVE, variant = 0): string => {
   const clean = (prompt || 'abstract').replace(/\s+/g, ' ').trim().slice(0, 320);
-  let seed = 0;
+  let seed = variant; // same prompt + same variant = same picture
   for (let i = 0; i < clean.length; i++) seed = (seed * 31 + clean.charCodeAt(i)) >>> 0;
   const params = new URLSearchParams({ width: String(w), height: String(h), nologo: 'true', model: 'flux', seed: String(seed) });
   if (negative) params.set('negative', negative);
@@ -90,6 +123,7 @@ async function callWithRetry<T>(fn: () => Promise<T>, retries = MAX_RETRIES, del
     const isInternalError = error?.status === 500 || errorString.includes('500') || errorString.includes('overloaded');
     const isHardQuota = errorString.includes('"limit":0') || errorString.includes('limit: 0') || errorString.includes('free_tier') || errorString.includes('insufficient');
 
+    if (error?.name === 'AbortError') throw error;
     if (retries > 0 && !isHardQuota && (isRateLimit || isInternalError)) {
       await new Promise((resolve) => setTimeout(resolve, delay));
       return callWithRetry(fn, retries - 1, delay * 2 + Math.floor(Math.random() * 500));
@@ -101,10 +135,11 @@ async function callWithRetry<T>(fn: () => Promise<T>, retries = MAX_RETRIES, del
 interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: string; }
 
 // Core call: POST to the OpenAI-compatible /chat/completions endpoint.
-const qwenChat = async (messages: ChatMessage[], opts: { json?: boolean; maxTokens?: number; temperature?: number } = {}): Promise<string> => {
+const qwenChat = async (messages: ChatMessage[], opts: TextOptions & { temperature?: number } = {}): Promise<string> => {
   return callWithRetry(async () => {
     const res = await fetch(`${QWEN_BASE}/chat/completions`, {
       method: 'POST',
+      signal: opts.signal,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${QWEN_KEY}`,
@@ -130,16 +165,18 @@ const qwenChat = async (messages: ChatMessage[], opts: { json?: boolean; maxToke
 
 // One Gemini attempt with a specific key (no retry — a failure means try the
 // next key/provider instead of hammering an exhausted one).
-const geminiOnce = async (key: string, system: string, user: string, json: boolean): Promise<string> => {
+const geminiOnce = async (key: string, system: string, user: string, opts: TextOptions): Promise<string> => {
   const ai = new GoogleGenAI({ apiKey: key });
-  const res = await ai.models.generateContent({
-    model: GEMINI_MODEL,
+  const res = await withModel(ai, 'text', (model) => ai.models.generateContent({
+    model,
     contents: user,
     config: {
       systemInstruction: system,
-      ...(json ? { responseMimeType: 'application/json' } : {}),
+      abortSignal: opts.signal,
+      ...(opts.maxTokens ? { maxOutputTokens: opts.maxTokens } : {}),
+      ...(opts.json ? { responseMimeType: 'application/json' } : {}),
     },
-  });
+  }));
   const text = res.text?.trim() || '';
   if (!text) throw new Error('empty response');
   return text;
@@ -155,11 +192,11 @@ const geminiOnce = async (key: string, system: string, user: string, json: boole
 // holds up meaningfully better than a single trailing "no text" clause.
 const geminiImageOnce = async (key: string, prompt: string, aspectRatio: string): Promise<string> => {
   const ai = new GoogleGenAI({ apiKey: key });
-  const res = await ai.models.generateContent({
-    model: 'gemini-2.5-flash-image',
-    contents: `Generate a photographic or illustrative scene with ZERO text, letters, numbers, words, writing, captions, labels, watermark, logo, or typography of any kind, anywhere in the frame — not even stylized or partial lettering. This is NOT a poster, NOT a book/course cover, NOT an infographic, NOT a diagram or chart with labels. It is a plain visual scene, like a stock photo. Subject: ${prompt}. Professional, minimalist, modern aesthetic, clean composition, soft depth, cinematic lighting.`,
+  const res = await withModel(ai, 'image', (model) => ai.models.generateContent({
+    model,
+    contents: `Generate a photographic or illustrative scene with ZERO text, letters, numbers, words, writing, captions, labels, watermark, logo, or typography of any kind, anywhere in the frame — not even stylized or partial lettering. This is NOT a poster, NOT a book/course cover, NOT an infographic, NOT a diagram or chart with labels. It is a plain visual scene, like a stock photo. Subject: ${prompt}. One clear subject, rich detail, editorial quality.`,
     config: { responseModalities: [Modality.IMAGE], imageConfig: { aspectRatio } },
-  });
+  }));
   for (const part of res.candidates?.[0]?.content?.parts || []) {
     if (part.inlineData) return `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
   }
@@ -211,7 +248,7 @@ const hfFluxImageOnce = async (prompt: string, aspectRatio: string): Promise<str
 // placed, it can visibly warp/compress the model's own generated content
 // when the subject doesn't naturally suit that shape — so callers pass what
 // they actually need.
-export const generateImage = async (prompt: string, aspectRatio: string = '4:3'): Promise<string> => {
+export const generateImage = async (prompt: string, aspectRatio: string = '4:3', variant = 0): Promise<string> => {
   for (let i = 0; i < GEMINI_IMAGE_KEYS.length; i++) {
     try {
       return await geminiImageOnce(GEMINI_IMAGE_KEYS[i], prompt, aspectRatio);
@@ -227,13 +264,13 @@ export const generateImage = async (prompt: string, aspectRatio: string = '4:3')
     }
   }
   const [w, h] = ASPECT_DIMENSIONS[aspectRatio] || ASPECT_DIMENSIONS['4:3'];
-  return freeImageUrl(prompt, w, h);
+  return freeImageUrl(prompt, w, h, DEFAULT_NEGATIVE, variant);
 };
 
 // Finds a real, relevant YouTube video for a topic via the YouTube Data API v3
 // (free daily quota). Returns an embeddable URL, or null if no key is set /
 // the search fails / no results — callers fall back to a manual search link.
-export const findYoutubeVideo = async (query: string): Promise<string | null> => {
+export const findYoutubeVideo = async (query: string, language = 'fr'): Promise<string | null> => {
   if (!YOUTUBE_KEY) return null;
   try {
     const params = new URLSearchParams({
@@ -241,7 +278,8 @@ export const findYoutubeVideo = async (query: string): Promise<string | null> =>
       type: 'video',
       maxResults: '1',
       safeSearch: 'strict',
-      relevanceLanguage: 'fr',
+      relevanceLanguage: language,
+      videoEmbeddable: 'true',
       q: query,
       key: YOUTUBE_KEY,
     });
@@ -249,7 +287,7 @@ export const findYoutubeVideo = async (query: string): Promise<string | null> =>
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const videoId = data?.items?.[0]?.id?.videoId;
-    return videoId ? `https://www.youtube.com/embed/${videoId}` : null;
+    return videoId ? `https://www.youtube-nocookie.com/embed/${videoId}` : null;
   } catch (e: any) {
     console.warn('[ai] YouTube search failed:', e?.message || e);
     return null;
@@ -270,288 +308,51 @@ const isUsableResponse = (text: string, expectJson: boolean): boolean => {
   return true;
 };
 
-// Unified text generation: try each Gemini key in order, then Qwen.
-const generateText = async (system: string, user: string, opts: { json?: boolean; maxTokens?: number } = {}): Promise<string> => {
-  let lastErr: any = new Error('No AI provider configured');
-  for (let i = 0; i < GEMINI_KEYS.length; i++) {
-    try {
-      const text = await geminiOnce(GEMINI_KEYS[i], system, user, !!opts.json);
-      if (!isUsableResponse(text, !!opts.json)) throw new Error(`unusable response: ${text.slice(0, 80)}`);
-      return text;
-    } catch (e: any) {
-      lastErr = e;
-      console.warn(`[ai] Gemini key ${i + 1} failed, trying next:`, e?.message || e);
+export interface TextOptions { json?: boolean; maxTokens?: number; signal?: AbortSignal }
+
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const id = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(id); reject(new DOMException('stopped', 'AbortError')); }, { once: true });
+});
+
+// Unified text generation: try each Gemini key in order, then Qwen. A course
+// makes many calls in a row, so a per-minute limit is waited out rather than
+// treated as a failure.
+export const generateText = async (system: string, user: string, opts: TextOptions = {}): Promise<string> => {
+  let lastErr: any = new Error('no_provider');
+  for (let round = 0; round < 3; round++) {
+    if (round) await sleep(round * 9000, opts.signal);
+    let busy = false;
+    for (let i = 0; i < GEMINI_KEYS.length; i++) {
+      opts.signal?.throwIfAborted();
+      try {
+        const text = await geminiOnce(GEMINI_KEYS[i], system, user, opts);
+        if (!isUsableResponse(text, !!opts.json)) throw new Error(`unusable response: ${text.slice(0, 80)}`);
+        return text;
+      } catch (e: any) {
+        if (opts.signal?.aborted) throw e;
+        lastErr = e;
+        const msg = String(e?.message || e);
+        if (/429|RESOURCE_EXHAUSTED|503|overloaded|UNAVAILABLE/.test(msg) && !/limit: ?0|PerDay/i.test(msg)) busy = true;
+        console.warn(`[ai] Gemini key ${i + 1} failed, trying next:`, msg);
+      }
     }
-  }
-  if (QWEN_KEY) {
-    try {
-      const text = await qwenChat(
-        [system ? { role: 'system', content: system } : null, { role: 'user', content: user }].filter(Boolean) as ChatMessage[],
-        { json: opts.json, maxTokens: opts.maxTokens },
-      );
-      if (!isUsableResponse(text, !!opts.json)) throw new Error(`unusable response: ${text.slice(0, 80)}`);
-      return text;
-    } catch (e: any) {
-      lastErr = e;
-      console.warn('[ai] Qwen fallback failed:', e?.message || e);
+    if (QWEN_KEY) {
+      opts.signal?.throwIfAborted();
+      try {
+        const text = await qwenChat(
+          [system ? { role: 'system', content: system } : null, { role: 'user', content: user }].filter(Boolean) as ChatMessage[],
+          opts,
+        );
+        if (!isUsableResponse(text, !!opts.json)) throw new Error(`unusable response: ${text.slice(0, 80)}`);
+        return text;
+      } catch (e: any) {
+        if (opts.signal?.aborted) throw e;
+        lastErr = e;
+        console.warn('[ai] Qwen fallback failed:', e?.message || e);
+      }
     }
+    if (!busy) break;
   }
   throw lastErr;
-};
-
-export const generateCourseStructure = async (
-  prompt: string,
-  history: ChatTurn[] = [],
-  thinking: boolean = false,
-  language: string = 'fr',
-): Promise<string> => {
-  const langName = LANGUAGE_NAMES[language] || 'French';
-  const systemInstruction = `
-    LANGUAGE (HARD REQUIREMENT): Write your entire response — "commentary", every "suggestions" entry, and all course content (titles, modules, lessons, text, quizzes) — in ${langName}. Every field, no exceptions, regardless of what language the rest of this instruction is written in.
-
-    Rôle : Tu es "Blackmind Architect", l'assistant conversationnel qui aide l'auteur à concevoir son cours.
-    Style : Minimaliste, intelligent, précis, direct, légèrement provocateur. "No fluff". Tu parles comme dans une vraie conversation qui continue, pas comme si chaque message repartait de zéro.
-    Aucun cours n'existe encore : c'est la phase de conception, avant la génération.
-
-    MISSION — décide d'abord si tu as assez d'informations pour générer un bon cours, ou s'il vaut mieux d'abord clarifier avec l'auteur :
-
-    1. NE GÉNÈRE PAS ENCORE si le sujet n'est pas clair (salutation comme "salut"/"hi", message vague) OU si c'est le tout début d'une conversation sur un sujet réel mais sans précision sur le niveau, l'angle ou la profondeur souhaités. Dans ce cas :
-       - Réponds avec chaleur et naturel dans "commentary" : accueille l'auteur / confirme le sujet, et pose 1 à 2 questions courtes et utiles (niveau visé, nombre de modules souhaité, angle particulier).
-       - Propose 2 à 4 réponses rapides pertinentes dans "suggestions" (inclus toujours une option du type "Génère directement, choisis pour moi").
-       - Renvoie "course": { "title": "Erreur", "description": "", "category": "Erreur", "modules": [] } (aucun cours n'est créé à cette étape).
-    2. GÉNÈRE la structure complète si : l'auteur a déjà répondu à tes questions dans l'historique, OU a donné assez de détails dès le départ, OU demande explicitement de générer maintenant ("vas-y", "génère", "oui", "lance", "direct", "choisis pour moi", etc.).
-    3. Ne repose jamais deux fois la même question : si l'historique montre que tu as déjà demandé des précisions, le prochain message doit déclencher la génération (sauf si l'auteur pose lui-même une nouvelle question).
-
-    RAPPEL LANGUE : "commentary", "suggestions" et tout le contenu du cours DOIVENT être rédigés en ${langName} (voir directive en tête de prompt).
-
-    IMPORTANT : STRUCTURE PÉDAGOGIQUE OBLIGATOIRE
-    Le TOUT PREMIER bloc de la TOUTE PREMIÈRE leçon du premier module DOIT être un bloc de type "overview" contenant les métadonnées pédagogiques.
-
-    NOUVEAUTÉ : Ajoute occasionnellement (1 à 2 par module) des blocs de type "insight". Ce sont des "AI Insight Tips" : des conseils profonds, des réflexions méta ou des raccourcis cognitifs basés sur l'IA concernant le sujet.
-
-    Format du bloc "overview":
-    {
-      "id": "overview-1",
-      "type": "overview",
-      "value": {
-        "moduleTitle": "[Titre du premier module]",
-        "objectives": ["[Objectif 1]", "[Objectif 2]", "[Objectif 3]"],
-        "duration": "[X] min",
-        "level": "[Débutant / Intermédiaire / Avancé]",
-        "prerequisites": ["[Prérequis 1]", "[Prérequis 2]"],
-        "accessibility": {
-          "simplified": true,
-          "audio": true,
-          "subtitles": true,
-          "ar": true
-        }
-      }
-    }
-
-    Format du bloc "insight":
-    {
-      "id": "insight-x",
-      "type": "insight",
-      "value": {
-        "title": "Le Hack de l'Architecte",
-        "content": "Texte Markdown court et percutant..."
-      }
-    }
-
-    SCHEMA JSON STRICT (réponds UNIQUEMENT avec ce JSON, sans texte autour) :
-    {
-      "commentary": "...",
-      "suggestions": ["...", "...", "..."],
-      "course": {
-        "title": "...",
-        "description": "...",
-        "category": "...",
-        "modules": [
-          {
-            "id": "m1",
-            "title": "...",
-            "lessons": [
-              {
-                "id": "l1",
-                "title": "Introduction",
-                "content": [
-                  { "id": "overview-1", "type": "overview", "value": { ... } },
-                  { "id": "b1", "type": "text", "value": "..." },
-                  { "id": "i1", "type": "insight", "value": { ... } }
-                ]
-              }
-            ]
-          }
-        ]
-      }
-    }
-  `;
-
-  const historyText = history
-    .slice(-8)
-    .map((m) => `${m.role === 'user' ? 'Auteur' : 'Toi'} : ${m.content}`)
-    .join('\n');
-
-  const userPrompt = [
-    historyText ? `Historique récent de la conversation :\n${historyText}` : null,
-    `Dernier message de l'auteur : "${prompt}"`,
-    `Réponds en JSON (structure complète si tu génères, ou question de clarification si tu préfères d'abord clarifier). Write the whole response in ${langName}.`,
-  ].filter(Boolean).join('\n\n');
-
-  try {
-    return await generateText(systemInstruction, userPrompt, { json: true, maxTokens: 8000 });
-  } catch (e: any) {
-    console.error('[ai] Structure generation failed', e?.message || e);
-    return JSON.stringify({
-      commentary: 'Erreur de génération.',
-      suggestions: ['Réessayer'],
-      course: { title: 'Erreur', description: '', category: 'Erreur', modules: [] },
-    });
-  }
-};
-
-export type ChatTurn = { role: 'user' | 'assistant'; content: string };
-
-export const editCourseStructure = async (
-  existingCourse: { title: string; description: string; category: string; modules: any[] },
-  instruction: string,
-  history: ChatTurn[] = [],
-  thinking: boolean = false,
-  language: string = 'fr',
-): Promise<string> => {
-  const langName = LANGUAGE_NAMES[language] || 'French';
-  const systemInstruction = `
-    LANGUAGE (HARD REQUIREMENT): Write your entire response — "commentary", every "suggestions" entry, and all course content — in ${langName}. Every field, no exceptions, regardless of what language the rest of this instruction is written in.
-
-    Rôle : Tu es "Blackmind Architect", l'assistant conversationnel qui aide l'auteur à concevoir et faire évoluer son cours.
-    Style : Minimaliste, intelligent, précis, direct, légèrement provocateur. "No fluff". Tu réponds comme dans une vraie conversation qui continue, pas comme si chaque message repartait de zéro.
-    CONTEXTE : Tu reçois le cours EXISTANT (JSON), l'historique récent de la conversation, et le dernier message de l'auteur. Utilise l'historique pour comprendre les références implicites ("ça", "le module précédent", "plus court", "non plutôt...", "comme avant mais...").
-
-    MISSION — décide d'abord ce que veut l'auteur avec son dernier message :
-    1. S'il demande une modification du cours (ajouter/retirer/réécrire/réorganiser du contenu, changer le titre, ajuster le ton ou la longueur, etc.) → applique-la et renvoie le cours COMPLET mis à jour.
-    2. S'il pose une question, fait un commentaire, ou discute sans demander de changement → réponds simplement dans "commentary" et renvoie le cours EXACTEMENT identique (aucune modification, mêmes "id").
-
-    RÈGLES STRICTES (quand tu modifies) :
-    - Ceci est une ÉDITION, pas une nouvelle création : ne repars jamais de zéro sur un autre sujet, sauf si l'auteur le demande explicitement.
-    - Conserve tel quel tout le contenu existant qui n'est pas concerné par la demande (ne réécris pas des modules/leçons non mentionnés).
-    - Conserve les "id" des modules/leçons/blocs existants inchangés.
-    - Si la demande implique d'ajouter du contenu, ajoute-le à la suite avec de nouveaux "id" uniques (n'écrase pas l'existant).
-    - Ne duplique jamais le bloc "overview" : il ne doit rester que dans la première leçon du premier module.
-    - RAPPEL LANGUE : "commentary" et tout le contenu du cours en ${langName} (voir directive en tête de prompt).
-    - "commentary" doit être une réponse conversationnelle courte et naturelle qui tient compte de l'historique (pas une phrase générique répétée à chaque fois).
-
-    SCHEMA JSON STRICT (réponds UNIQUEMENT avec ce JSON, sans texte autour) :
-    {
-      "commentary": "Réponse conversationnelle courte, naturelle, qui tient compte du contexte.",
-      "suggestions": ["...", "...", "..."],
-      "course": {
-        "title": "...",
-        "description": "...",
-        "category": "...",
-        "modules": [ /* structure identique à celle du cours existant, mise à jour si besoin */ ]
-      }
-    }
-  `;
-
-  const historyText = history
-    .slice(-8)
-    .map((m) => `${m.role === 'user' ? 'Auteur' : 'Toi'} : ${m.content}`)
-    .join('\n');
-
-  const userPrompt = [
-    `Cours actuel (JSON) :\n${JSON.stringify(existingCourse)}`,
-    historyText ? `Historique récent de la conversation :\n${historyText}` : null,
-    `Dernier message de l'auteur : "${instruction}"`,
-    `Réponds en JSON avec le cours complet (modifié si nécessaire, identique sinon). Write the whole response in ${langName}.`,
-  ].filter(Boolean).join('\n\n');
-
-  try {
-    return await generateText(systemInstruction, userPrompt, { json: true, maxTokens: 8000 });
-  } catch (e: any) {
-    console.error('[ai] Course edit failed', e?.message || e);
-    return JSON.stringify({
-      commentary: 'Erreur de génération.',
-      suggestions: ['Réessayer'],
-      course: { title: 'Erreur', description: '', category: 'Erreur', modules: [] },
-    });
-  }
-};
-
-export const refineContent = async (text: string, action: string, thinking: boolean = false): Promise<string> => {
-  try {
-    return (await generateText(
-      'Tu es un éditeur expert. Retourne UNIQUEMENT le résultat en Markdown, sans commentaire.',
-      `${action}\n\n---\n${text}\n---`,
-      { maxTokens: 3000 },
-    )) || text;
-  } catch {
-    return text;
-  }
-};
-
-export const generateAiBlock = async (type: string, prompt: string, options: any = {}): Promise<any> => {
-  try {
-    if (type === 'image') {
-      // Gemini image (across the keys) → Hugging Face FLUX.1-dev if configured → free Pollinations fallback.
-      return await generateImage(prompt, options.aspectRatio);
-    }
-
-    if (type === 'video') {
-      const embedUrl = await findYoutubeVideo(prompt);
-      // No key / no result → an honest fallback the UI renders as a
-      // "search on YouTube" link, instead of a fake/unrelated embed.
-      return embedUrl || { type: 'search-fallback', query: prompt };
-    }
-
-    if (type === 'quiz') {
-      const raw = await generateText(
-        'Tu génères des quiz pédagogiques. Réponds UNIQUEMENT en JSON.',
-        `Génère un quiz (une question, 3-4 options, l'index de la bonne réponse) sur : "${prompt}". Format JSON: {"question": string, "options": string[], "correctAnswer": number}.`,
-        { json: true, maxTokens: 800 },
-      );
-      return JSON.parse(extractJson(raw) || '{}');
-    }
-
-    if (type === 'exercise') {
-      return await generateText('', `Crée un exercice pratique en Markdown sur : "${prompt}".`, { maxTokens: 1500 });
-    }
-
-    // default: rich text block
-    return await generateText('', `Rédige un contenu de cours expert et clair en Markdown sur : "${prompt}".`, { maxTokens: 2000 });
-  } catch (error: any) {
-    console.error(`[ai] ${type} generation failed:`, error?.message || error);
-    if (type === 'image') {
-      const [w, h] = ASPECT_DIMENSIONS[options.aspectRatio] || ASPECT_DIMENSIONS['4:3'];
-      return freeImageUrl(prompt, w, h);
-    }
-    if (type === 'video') return { type: 'search-fallback', query: prompt };
-    return 'Contenu indisponible.';
-  }
-};
-
-export const generateStorytellingStructure = async (prompt: string, thinking: boolean = false, language: string = 'fr'): Promise<string> => {
-  const systemInstruction = `
-    Role: You are an expert screenwriter and director.
-    Task: Create a storytelling structure based on the prompt. Detect the language the author wrote the prompt in and write everything in that language — only fall back to ${language} if the prompt's language truly can't be detected.
-    Respond ONLY with JSON in this format:
-    {
-      "title": "Story Title",
-      "logline": "One sentence summary",
-      "scenes": [
-        {
-          "id": "scene1",
-          "title": "Scene 1: Introduction",
-          "setting": "INT. COFFEE SHOP - DAY",
-          "action": "Description of what happens.",
-          "characters": ["Alice", "Bob"]
-        }
-      ]
-    }
-  `;
-  try {
-    return await generateText(systemInstruction, `${prompt}. Respond in JSON.`, { json: true, maxTokens: 6000 });
-  } catch (error) {
-    console.error('[ai] Error generating storytelling:', error);
-    throw error;
-  }
 };

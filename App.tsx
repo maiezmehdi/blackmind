@@ -1,138 +1,39 @@
 import { LanguageProvider, useLanguage } from "./contexts/LanguageContext";
-import React, { useState, useEffect } from 'react';
-import { HashRouter as Router, Routes, Route, Link, useLocation, Navigate } from 'react-router-dom';
-import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
-import { 
-  PlusCircle, 
-  Compass, 
-  ShoppingBag,
-  BarChart2, 
-  Briefcase, 
-  Settings, 
-  LayoutGrid,
-  Crown
-} from 'lucide-react';
-
-// Store
+import React, { useEffect } from 'react';
+import { HashRouter as Router, Routes, Route, useLocation, Navigate } from 'react-router-dom';
+import { MotionConfig } from 'framer-motion';
 import { CourseProvider, useCourseContext } from './store/useCourseStore';
-
-// Components
-import Sidebar from './components/Layout/Sidebar';
-import Header from './components/Layout/Header';
-import HelpAssistant from './components/Shared/HelpAssistant';
-
-// Pages
+import { applyTheme } from './lib/theme';
+import { Course } from './types';
+import Shell from './components/shell/Shell';
+import { ShellProvider } from './components/shell/ShellContext';
 import HomePage from './pages/HomePage';
-import CreatePage from './pages/CreatePage';
+import CoursesPage from './pages/CoursesPage';
 import LearnPage from './pages/LearnPage';
 import ProgressPage from './pages/ProgressPage';
-import WorkspacesPage from './pages/WorkspacesPage';
-import SettingsPage from './pages/SettingsPage';
 import MarketplacePage from './pages/MarketplacePage';
 import AuthPage from './pages/AuthPage';
-import PricingPage from './pages/PricingPage';
 
-// Private Route Wrapper
+// The editor brings the AI libraries with it: it loads just after the first
+// screen instead of holding it back.
+const loadCreate = () => import('./pages/CreatePage');
+const loadSettings = () => import('./pages/SettingsPage');
+const CreatePage = React.lazy(loadCreate);
+const SettingsPage = React.lazy(loadSettings);
+const WorkspacesPage = React.lazy(() => import('./pages/WorkspacesPage'));
+const PricingPage = React.lazy(() => import('./pages/PricingPage'));
+if (typeof window !== 'undefined') window.addEventListener('load', () => setTimeout(() => { loadCreate().catch(() => {}); loadSettings().catch(() => {}); }, 1200), { once: true });
+
 const ProtectedRoute = ({ children }: { children?: React.ReactNode }) => {
   const { isAuthenticated } = useCourseContext();
-  if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
-  }
-  return <>{children}</>;
+  return isAuthenticated ? <>{children}</> : <Navigate to="/login" replace />;
 };
 
 const AppLayout = ({ children }: { children?: React.ReactNode }) => {
-  const { language, t } = useLanguage();
-  const { preferences, accessibility } = useCourseContext();
-
-  const location = useLocation();
-  const [isSidebarOpen, setSidebarOpen] = useState(false);
-  const [isSidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
-
-  useEffect(() => {
-    const handleResize = () => setIsMobile(window.innerWidth < 768);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  useEffect(() => {
-    if (location.pathname === '/create') {
-      setSidebarCollapsed(true);
-    } else {
-      setSidebarCollapsed(false);
-    }
-    setSidebarOpen(false);
-  }, [location.pathname]);
-
-  const toggleSidebarCollapse = () => setSidebarCollapsed(!isSidebarCollapsed);
-
-  const isFullHeightPage = location.pathname === '/create' || location.pathname.startsWith('/learn/') || location.pathname === '/workspaces';
-  const hideHeader = location.pathname === '/create' && !isMobile;
-
+  const { accessibility } = useCourseContext();
   return (
-    <MotionConfig reducedMotion={accessibility.reduceMotion ? 'always' : 'never'}>
-    <div className="flex h-screen w-full bg-gemini-bg text-gemini-text font-sans overflow-hidden supports-[height:100dvh]:h-[100dvh]">
-      {!isMobile && (
-        <Sidebar
-          isCollapsed={isSidebarCollapsed}
-          onToggle={toggleSidebarCollapse}
-          pathname={location.pathname}
-        />
-      )}
-
-      <AnimatePresence>
-        {isMobile && isSidebarOpen && (
-          <motion.div
-            key="mobile-sidebar"
-            className="fixed inset-0 z-[60] flex"
-            initial="closed"
-            animate="open"
-            exit="closed"
-          >
-            <motion.div
-              className="h-full"
-              variants={{ open: { x: 0 }, closed: { x: '-100%' } }}
-              transition={{ type: 'spring', damping: 32, stiffness: 340 }}
-            >
-              <Sidebar isCollapsed={false} onToggle={() => setSidebarOpen(false)} onLinkClick={() => setSidebarOpen(false)} pathname={location.pathname} />
-            </motion.div>
-            <motion.div
-              className="flex-1 bg-black/50 backdrop-blur-sm"
-              variants={{ open: { opacity: 1 }, closed: { opacity: 0 } }}
-              transition={{ duration: 0.25, ease: 'easeOut' }}
-              onClick={() => setSidebarOpen(false)}
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <main className="flex-1 flex flex-col min-w-0 relative transition-all duration-300">
-        {!hideHeader && (
-          <Header
-            isMobile={isMobile}
-            onSidebarToggle={() => setSidebarOpen(true)}
-          />
-        )}
-
-        <div className={`flex-1 ${isFullHeightPage ? 'overflow-hidden flex flex-col' : 'overflow-y-auto no-scrollbar'}`}>
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={location.pathname}
-              initial={{ opacity: 0, y: isMobile ? 12 : 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: isMobile ? -12 : -8 }}
-              transition={{ type: 'spring', damping: 28, stiffness: 320 }}
-              className={isFullHeightPage ? 'h-full flex flex-col' : ''}
-            >
-              {children}
-            </motion.div>
-          </AnimatePresence>
-        </div>
-      </main>
-
-      {preferences.showAiAssistant && <HelpAssistant />}
-    </div>
+    <MotionConfig reducedMotion={accessibility.reduceMotion ? 'always' : 'user'}>
+      <ShellProvider><Shell>{children}</Shell></ShellProvider>
     </MotionConfig>
   );
 };
@@ -143,18 +44,7 @@ const AppContent = () => {
 
   // Global Theme Logic
   useEffect(() => {
-    const theme = localStorage.getItem('blackmind_theme') || 'dark';
-    const html = document.documentElement;
-    html.classList.remove('dark', 'oled-theme');
-    if (theme === 'oled') {
-      html.classList.add('dark');
-      html.style.setProperty('--gemini-bg', '#000000');
-    } else if (theme === 'dark') {
-      html.classList.add('dark');
-      html.style.setProperty('--gemini-bg', '#101010');
-    } else {
-      html.style.removeProperty('--gemini-bg');
-    }
+    applyTheme();
   }, [location.pathname]); // Re-run on navigation to ensure it stays applied
 
 
@@ -191,8 +81,10 @@ const AppContent = () => {
       <Route path="*" element={
         <ProtectedRoute>
           <AppLayout>
+            <React.Suspense fallback={null}>
             <Routes>
               <Route path="/" element={<HomePage />} />
+              <Route path="/courses" element={<CoursesPage />} />
               <Route path="/create" element={<CreatePage />} />
               <Route path="/marketplace" element={<MarketplacePage />} />
               <Route path="/learn/:id" element={<LearnPage />} />
@@ -200,7 +92,9 @@ const AppContent = () => {
               <Route path="/workspaces" element={<WorkspacesPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/pricing" element={<PricingPage />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </React.Suspense>
           </AppLayout>
         </ProtectedRoute>
       } />
@@ -208,16 +102,14 @@ const AppContent = () => {
   );
 };
 
-const App = () => {
-  return (
-    <Router>
-      <LanguageProvider>
-        <CourseProvider>
+const App = ({ initialCourses }: { initialCourses: Course[] }) => (
+  <Router>
+    <LanguageProvider>
+      <CourseProvider initialCourses={initialCourses}>
         <AppContent />
       </CourseProvider>
-      </LanguageProvider>
-    </Router>
-  );
-};
+    </LanguageProvider>
+  </Router>
+);
 
 export default App;

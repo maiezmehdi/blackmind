@@ -54,6 +54,11 @@ export interface Course {
   collaborators?: UserProfile[];
   allowRemix?: boolean; // Permet aux autres utilisateurs de cloner le cours
   originalCourseId?: string; // Référence au cours original si c'est un remix
+  published?: boolean;
+  completed?: string[]; // ids of finished lessons, the source of truth for progress
+  lastLessonId?: string; // where "resume" reopens the course
+  language?: string;
+  demo?: boolean; // starter course shipped with the app
   
   // Marketplace specific fields
   price?: string;
@@ -72,20 +77,26 @@ export interface Lesson {
   id: string;
   title: string;
   content: ContentBlock[];
+  goal?: string; // what the learner can do afterwards, from the course plan
+  pending?: boolean; // planned but not written yet (stopped or failed)
 }
 
-export type BlockType = 'text' | 'image' | 'video' | 'quiz' | 'audio' | 'action' | 'exercise' | 'ar' | 'overview' | 'insight';
+export type BlockType = 'text' | 'image' | 'video' | 'quiz' | 'audio' | 'action' | 'exercise' | 'ar' | 'overview' | 'insight'
+  | 'keypoints' | 'steps' | 'compare' | 'chart' | 'timeline' | 'cards' | 'widget';
 
 export interface ContentBlock {
   id: string;
   type: BlockType;
   value: any;
+  caption?: string; // images and videos
+  prompt?: string; // what the picture was generated from, to redo it
 }
 
-export interface QuizBlock {
+export interface QuizQuestion {
   question: string;
   options: string[];
   correctAnswer: number;
+  explanation?: string;
 }
 
 export interface Message {
