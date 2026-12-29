@@ -11,7 +11,7 @@ import { htmlToMarkdown } from '../../services/htmlToMarkdown';
 import ArModelBlock from '../ArModelBlock';
 import { BlockView, Grow } from '../lesson/Blocks';
 import { useShell } from '../shell/ShellContext';
-import { AiChoices } from './aiActions';
+import { AiBar } from './aiActions';
 import BlockForm from './BlockForm';
 
 // Tables, code and formulas do not survive a round trip through rich editing:
@@ -77,7 +77,6 @@ interface Props {
 const BlockEditor: React.FC<Props> = ({ block, course, open, busy, fresh, first, last, onOpen, onClose, onChange, onRefine, onMake, onMove, onDuplicate, onDelete }) => {
   const { t } = useCourseContext();
   const { toast } = useShell();
-  const [ask, setAsk] = useState('');
   const [picked, setPicked] = useState('');
   const file = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -101,6 +100,13 @@ const BlockEditor: React.FC<Props> = ({ block, course, open, busy, fresh, first,
     return () => document.removeEventListener('selectionchange', look);
   }, [open, block.type]);
   useEffect(() => { if (range.current && !box.current?.contains(range.current.commonAncestorContainer)) { range.current = null; setPicked(''); } }, [block.value]);
+  // The passage stays marked while the author writes in the bar.
+  useEffect(() => {
+    const marks = (CSS as any).highlights;
+    if (!marks || !open || block.type !== 'text') return;
+    if (picked && range.current) marks.set('bm-picked', new (window as any).Highlight(range.current)); else marks.delete('bm-picked');
+    return () => { marks.delete('bm-picked'); };
+  }, [picked, open, block.type]);
   const passage = (): Passage | undefined => {
     const r = range.current;
     const zone = box.current?.querySelector<HTMLElement>('.bm-edit-md');
@@ -148,20 +154,20 @@ const BlockEditor: React.FC<Props> = ({ block, course, open, busy, fresh, first,
 
   return (
     <div className={b(`eb on ${busy ? 'busy' : ''}`)} data-block={block.id} ref={box} aria-busy={busy}>
-      {smart && (
-        <div className={b(block.type === 'image' ? 'ai' : 'ai all')}>
-          {block.type === 'image'
-            ? <>
-                <button onClick={() => refine('')} disabled={!(block.prompt || block.caption)}><ImagePlus size={18} />{block.value ? t('ui.redoImage') : t('common.generate')}</button>
-                <button onClick={() => file.current?.click()}><Upload size={18} />{t('ui.import')}</button>
-                {typeof block.value === 'string' && /^(data|https?):/.test(block.value) && <button onClick={() => downloadMedia(block.value, mediaFilename(block.caption || course.title, 'png'))} aria-label={t('create.downloadImage')}><Download size={18} /></button>}
-                <input ref={file} type="file" accept="image/*" hidden onChange={(e) => { pickFile(e.target.files?.[0]); e.target.value = ''; }} />
-              </>
-            : <>
-                <p>{picked ? t('ui.onPassage', { text: picked.length > 46 ? `${picked.slice(0, 45)}…` : picked }) : t('ui.onBlock')}</p>
-                <AiChoices busy={busy} onAsk={(a) => refine(a.instruction)} onMake={block.type === 'text' ? (k) => onMake(k, about()) : undefined} />
-              </>}
+      {block.type === 'image' && (
+        <div className="bm-ai">
+          <button onClick={() => refine('')} disabled={!(block.prompt || block.caption)}><ImagePlus size={18} />{block.value ? t('ui.redoImage') : t('common.generate')}</button>
+          <button onClick={() => file.current?.click()}><Upload size={18} />{t('ui.import')}</button>
+          {typeof block.value === 'string' && /^(data|https?):/.test(block.value) && <button onClick={() => downloadMedia(block.value, mediaFilename(block.caption || course.title, 'png'))} aria-label={t('create.downloadImage')}><Download size={18} /></button>}
+          <input ref={file} type="file" accept="image/*" hidden onChange={(e) => { pickFile(e.target.files?.[0]); e.target.value = ''; }} />
         </div>
+      )}
+      {smart && block.type !== 'image' && (
+        <AiBar
+          busy={busy}
+          about={picked ? { text: picked, clear: () => { range.current = null; setPicked(''); window.getSelection()?.removeAllRanges(); } } : undefined}
+          onAsk={(a) => refine(a.instruction)} onMake={block.type === 'text' ? (k) => onMake(k, about()) : undefined}
+        />
       )}
       {block.type === 'text' && (source ? <Grow value={String(block.value || '')} onChange={set} label={typeName} className="bm-mono" /> : <RichText value={String(block.value || '')} onChange={set} />)}
       {block.type === 'image' && (
@@ -181,12 +187,6 @@ const BlockEditor: React.FC<Props> = ({ block, course, open, busy, fresh, first,
       {['widget', 'audio'].includes(block.type) && <BlockView block={block} course={course} />}
       {!['text', 'image', 'video', 'ar', 'widget', 'audio'].includes(block.type) && <BlockForm type={block.type} value={block.value} onChange={set} />}
 
-      {smart && block.type !== 'image' && (
-        <form className="bm-line" onSubmit={(e) => { e.preventDefault(); if (ask.trim()) { refine(ask.trim()); setAsk(''); } }}>
-          <Grow value={ask} onChange={setAsk} label={t('create.customInstruction')} placeholder={t('ui.askBlock')} onEnter={() => { if (ask.trim()) { refine(ask.trim()); setAsk(''); } }} />
-          <button className="bm-sq" aria-label={t('common.confirm')} disabled={!ask.trim()}><Sparkles size={20} /></button>
-        </form>
-      )}
       <div className="bm-tools">
         <button className="bm-sq" disabled={first} onClick={() => onMove(-1)} aria-label={t('ui.moveUp')}><ArrowUp size={20} /></button>
         <button className="bm-sq" disabled={last} onClick={() => onMove(1)} aria-label={t('ui.moveDown')}><ArrowDown size={20} /></button>

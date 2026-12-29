@@ -338,14 +338,13 @@
     "import": "Importer",
     "imageDescription": "Description de l’image",
     "videoLink": "Lien YouTube",
-    "askBlock": "Ou demandez autre chose à Blackmind…",
-    "onBlock": "Agit sur tout ce bloc. Sélectionnez un passage pour ne changer que lui.",
-    "onPassage": "Agit sur : « {text} »",
+    "askBlock": "Que faut-il changer ?",
+    "onPassage": "Seulement « {text} »",
     "group": {
       "improve": "Améliorer",
       "enrich": "Enrichir",
       "tone": "Ton",
-      "make": "Créer avec",
+      "make": "Créer",
       "level": "Niveau",
       "translate": "Traduire"
     },
@@ -586,6 +585,7 @@
     "aiLesson": "Améliorer cette leçon avec l’IA",
     "aiWhere": "Où agir",
     "wholeCourse": "Tout le cours",
-    "improving": "Leçons en cours de réécriture : {n}"
+    "improving": "Leçons en cours de réécriture : {n}",
+    "wholeBlock": "Tout le bloc"
   }
 }

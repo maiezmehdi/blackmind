@@ -338,14 +338,13 @@
     "import": "Import",
     "imageDescription": "Image description",
     "videoLink": "YouTube link",
-    "askBlock": "Or ask Blackmind for something else…",
-    "onBlock": "Applies to this whole block. Select a passage to change only that.",
-    "onPassage": "Applies to: \"{text}\"",
+    "askBlock": "What should change?",
+    "onPassage": "Only “{text}”",
     "group": {
       "improve": "Improve",
       "enrich": "Enrich",
       "tone": "Tone",
-      "make": "Turn into",
+      "make": "Create",
       "level": "Level",
       "translate": "Translate"
     },
@@ -586,6 +585,7 @@
     "aiLesson": "Improve this lesson with AI",
     "aiWhere": "Where to act",
     "wholeCourse": "The whole course",
-    "improving": "Lessons being rewritten: {n}"
+    "improving": "Lessons being rewritten: {n}",
+    "wholeBlock": "Whole block"
   }
 }
