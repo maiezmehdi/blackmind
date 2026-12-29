@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { BarChart2, Briefcase, Compass, Crown, HelpCircle, Home, Layers, LogOut, Search, Settings } from 'lucide-react';
 import { useCourseContext } from '../../store/useCourseStore';
@@ -8,6 +8,25 @@ import HelpModal from '../Shared/HelpModal';
 import { Menu } from './Overlays';
 import Palette from './Palette';
 import { useShell } from './ShellContext';
+
+// Like the side panel button of a chat app: folds what surrounds the page.
+const FoldButton: React.FC = () => {
+  const { t } = useCourseContext();
+  const { panel, folded, fold } = useShell();
+  const label = t(`ui.fold.${folded ? 'show' : 'hide'}.${panel}`);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key === '.') { e.preventDefault(); fold(!folded); } };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [fold, folded]);
+  return (
+    <button className="bm-fold" data-panel={panel} aria-expanded={!folded} aria-label={label} title={label} onClick={() => fold(!folded)}>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+        <rect x="3" y="4.5" width="18" height="15" rx="4" /><rect className="bm-bar" x="5.500" y="7" width="4.500" height="10" rx="1.500" />
+      </svg>
+    </button>
+  );
+};
 
 const TopBar: React.FC = () => {
   const { currentUser, preferences, logout, t } = useCourseContext();
@@ -20,6 +39,7 @@ const TopBar: React.FC = () => {
       <Link to="/" className={b('home plain')} aria-label={t('ui.homeLabel')} onClick={(e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go('/'); }}>
         <Mark size={34} /><span>Blackmind</span>
       </Link>
+      <FoldButton />
       <button className="bm-find" onClick={() => setPaletteOpen(true)} aria-label={t('ui.find')}>
         <Search size={22} strokeWidth={1.8} /><span>{t('ui.find')}</span><kbd>{mac ? '⌘ K' : 'Ctrl K'}</kbd>
       </button>
@@ -50,7 +70,7 @@ const TopBar: React.FC = () => {
 const Dock: React.FC = () => {
   const { pathname } = useLocation();
   const { t } = useCourseContext();
-  const { go, setSlot, claimed, newCourse } = useShell();
+  const { go, setSlot, claimed, newCourse, folded } = useShell();
   const nav = useRef<HTMLDivElement>(null);
   const items: [string, string, React.ElementType][] = [
     ['/', t('ui.nav.home'), Home], ['/courses', t('ui.nav.courses'), Layers],
@@ -69,8 +89,10 @@ const Dock: React.FC = () => {
     place();
     document.fonts?.ready.then(place);
     window.addEventListener('resize', place);
-    return () => window.removeEventListener('resize', place);
-  }, [pathname, claimed, t]);
+    // The buttons regain their width over half a second when the bar unfolds.
+    const later = setTimeout(place, 540);
+    return () => { clearTimeout(later); window.removeEventListener('resize', place); };
+  }, [pathname, claimed, folded, t]);
 
   const button = ([to, label, Icon]: [string, string, React.ElementType]) => (
     <button key={to} onClick={() => go(to)} aria-current={pathname === to ? 'page' : undefined}><Icon size={22} strokeWidth={1.8} /><span>{label}</span></button>

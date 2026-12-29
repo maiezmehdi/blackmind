@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useLayoutEffect, useMemo
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { isCalm } from '../../lib/b';
+import { readJson, writeJson } from '../../lib/storage';
 
 interface Toast { text: string; undo?: () => void; key: number }
 interface ShellValue {
@@ -16,7 +17,16 @@ interface ShellValue {
   paletteOpen: boolean;
   setPaletteOpen: (on: boolean) => void;
   newCourse: () => void;
+  panel: Panel;
+  folded: boolean;
+  fold: (on: boolean) => void;
 }
+
+// What the panel button folds: the conversation while creating, the lesson list
+// while reading, the navigation bar elsewhere. Each choice is remembered.
+export type Panel = 'comp' | 'play' | 'nav';
+const PANELS: Panel[] = ['comp', 'play', 'nav'];
+const FOLDED = 'blackmind_folded';
 
 const Ctx = createContext<ShellValue | null>(null);
 const wide = (path: string) => /^\/(create|learn)/.test(path);
@@ -33,6 +43,12 @@ export const ShellProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [claims, setClaims] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const [folds, setFolds] = useState<Partial<Record<Panel, boolean>>>(() => readJson(FOLDED, {}));
+  const panel: Panel = /^\/create/.test(location.pathname) ? 'comp' : /^\/learn/.test(location.pathname) ? 'play' : 'nav';
+  const folded = !!folds[panel];
+  const fold = useCallback((on: boolean) => setFolds((f) => { if (!!f[panel] === on) return f; const next = { ...f, [panel]: on }; writeJson(FOLDED, next); return next; }), [panel]);
+  useLayoutEffect(() => { PANELS.forEach((p) => document.body.classList.toggle(`bm-mini-${p}`, p === panel && folded)); }, [panel, folded]);
 
   // Back returns to where you were; any other move starts at the top.
   useLayoutEffect(() => {
@@ -93,8 +109,8 @@ export const ShellProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const claim = useCallback((on: boolean) => setClaims((n) => n + (on ? 1 : -1)), []);
 
   const value = useMemo<ShellValue>(() => ({
-    go, toast, currentToast, hideToast, slot, setSlot, claimed: claims > 0, claim, paletteOpen, setPaletteOpen, newCourse,
-  }), [newCourse, go, toast, currentToast, hideToast, slot, claims, claim, paletteOpen]);
+    go, toast, currentToast, hideToast, slot, setSlot, claimed: claims > 0, claim, paletteOpen, setPaletteOpen, newCourse, panel, folded, fold,
+  }), [newCourse, panel, folded, fold, go, toast, currentToast, hideToast, slot, claims, claim, paletteOpen]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 };

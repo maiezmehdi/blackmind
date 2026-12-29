@@ -345,7 +345,9 @@
       "improve": "Améliorer",
       "enrich": "Enrichir",
       "tone": "Ton",
-      "make": "Créer avec"
+      "make": "Créer avec",
+      "level": "Niveau",
+      "translate": "Traduire"
     },
     "moveUp": "Monter",
     "moveDown": "Descendre",
@@ -546,7 +548,14 @@
       "engaging": "Captivant",
       "friendly": "Amical",
       "academic": "Académique",
-      "persuasive": "Persuasif"
+      "persuasive": "Persuasif",
+      "summarize": "Résumer",
+      "practical": "Cas pratique",
+      "mistakes": "Erreurs fréquentes",
+      "reflection": "Questions ouvertes",
+      "professional": "Professionnel",
+      "humor": "Avec humour",
+      "kids": "Pour enfants"
     },
     "aiDay": "Le quota gratuit de l’IA est épuisé pour aujourd’hui. Il se recharge chaque nuit.",
     "readNow": "Lire en attendant",
@@ -559,6 +568,24 @@
     },
     "planning": "Je prépare le plan",
     "planHere": "Répondez à la question, le plan s’écrit ici.",
-    "stepsLabel": "Étapes de la création"
+    "stepsLabel": "Étapes de la création",
+    "fold": {
+      "hide": {
+        "comp": "Réduire la conversation",
+        "play": "Réduire la liste des leçons",
+        "nav": "Réduire la barre de navigation"
+      },
+      "show": {
+        "comp": "Afficher la conversation",
+        "play": "Afficher la liste des leçons",
+        "nav": "Afficher la barre de navigation"
+      }
+    },
+    "aiTitle": "Améliorer avec l’IA",
+    "aiShort": "Options IA",
+    "aiLesson": "Améliorer cette leçon avec l’IA",
+    "aiWhere": "Où agir",
+    "wholeCourse": "Tout le cours",
+    "improving": "Leçons en cours de réécriture : {n}"
   }
 }

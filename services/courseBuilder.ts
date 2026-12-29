@@ -29,9 +29,10 @@ export const detectLang = (text: string, fallback: string): string => {
   return fr === en ? fallback : fr > en ? 'fr' : 'en';
 };
 
+const NAMES: Record<string, string> = { fr: 'French', en: 'English', es: 'Spanish', pt: 'Portuguese', de: 'German', it: 'Italian', nl: 'Dutch', ru: 'Russian', ar: 'Arabic', zh: 'Simplified Chinese', ja: 'Japanese' };
 const langRule = (lang: string): string => {
-  const name = lang === 'en' ? 'English' : 'French';
-  return `LANGUAGE: write every visible word in ${name}. Only exception: the author's message is clearly written in another language, or asks for one; then use that language everywhere.${lang === 'en' ? '' : ' In French, address the learner as "vous" and write accents correctly.'}`;
+  const name = NAMES[lang] || 'French';
+  return `LANGUAGE: write every visible word in ${name}. Only exception: the author's message is clearly written in another language, or asks for one; then use that language everywhere.${name !== 'French' ? '' : ' In French, address the learner as "vous" and write accents correctly.'}`;
 };
 
 const VOICE = `WRITING: speak to the learner like an excellent teacher who loves the subject. Concrete before abstract. Short, plain sentences mixed with longer ones. No filler, no "in this lesson we will", no praise of the course itself. Never invent sources, quotes, studies, statistics or links; use only facts you are sure of, and say when something is debated or approximate.`;
@@ -413,7 +414,7 @@ If the author asks a question or just talks, answer in "commentary" with no ops.
 {"op":"delete","id":"lesson or module id"}   only when the author clearly asks to remove it
 {"op":"course","title":"","description":""}
 {"op":"cover","prompt":"English description of the new cover, a colour photograph of a real scene or object, no text in it"}
-The course is written in ${course.language === 'en' ? 'English' : course.language === 'fr' ? 'French' : 'the language of its outline'}: titles, goals, topics and instructions about its content use that language unless the author asks for a translation. Only commentary and suggestions follow the author's language.
+The course is written in ${NAMES[course.language || ''] || 'the language of its outline'}: titles, goals, topics and instructions about its content use that language unless the author asks for a translation. Only commentary and suggestions follow the author's language.
 Use only ids from the outline. commentary: one or two natural sentences in the present ("I am adding…"), never claiming something you did not list. suggestions: 2 or 3 short next requests.
 Answer with JSON only: {"commentary":"","suggestions":[""],"ops":[]}`;
   const outline = course.modules.map((m) => `[${m.id}] MODULE ${m.title}\n${m.lessons.map((l) => `  [${l.id}] ${l.title} — ${l.content.map((x) => x.type).join(', ')} — ${l.content.filter((x) => x.type === 'text').map(blockText).join(' ').slice(0, 260)}`).join('\n')}`).join('\n');
@@ -457,6 +458,12 @@ export const keepMedia = (before: ContentBlock[], after: ContentBlock[]): Conten
   const fixed = before.filter((x) => ['overview'].includes(x.type));
   const extra = before.filter((x) => ['ar', 'audio', 'action', 'widget'].includes(x.type));
   return [...fixed, ...out.slice(0, 2), ...extra, ...out.slice(2)];
+};
+
+// Titles are not part of a lesson's text: a translation asks for them apart.
+export const translateTitles = async (texts: Record<string, string>, instruction: string): Promise<Record<string, string>> => {
+  const data = await askJson('You translate the titles of an online course. Keep every key of the JSON object exactly as it is and translate only the values. Answer with the JSON object only.', `${instruction}\n\n${JSON.stringify(texts)}`, { maxTokens: 8000 });
+  return Object.fromEntries(Object.keys(texts).map((k) => [k, str(data?.[k]) || texts[k]]));
 };
 
 /* ---- single blocks ---- */

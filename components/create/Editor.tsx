@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Briefcase, ChevronDown, Copy, Download, Euro, GripVertical, Loader2, Mail, MoreHorizontal, Plus, Shuffle, Trash2, Upload } from 'lucide-react';
+import { BookOpen, Briefcase, ChevronDown, Copy, Download, Euro, GripVertical, Loader2, Mail, MoreHorizontal, Plus, Shuffle, Sparkles, Trash2, Upload } from 'lucide-react';
 import { BlockType, ContentBlock, Course, Lesson } from '../../types';
 import { useCourseContext } from '../../store/useCourseStore';
 import { b, isCalm, uid } from '../../lib/b';
@@ -10,6 +10,7 @@ import Art from '../brand/Art';
 import { useRemoveCourse } from '../shell/CourseCard';
 import { Confirm, Menu } from '../shell/Overlays';
 import { useShell } from '../shell/ShellContext';
+import { AiAsk, AiSheet } from './aiActions';
 import BlockEditor, { Passage } from './BlockEditor';
 import { goBack, BLANK, dropLesson, dropModule, insertLesson, mapBlock, mapLesson, mapModule, moveBlock, moveLesson, newLesson, newModule } from './courseEdit';
 import { AddSheet, EmailSheet, ExportSheet, SellSheet, WorkspaceSheet } from './Sheets';
@@ -20,12 +21,13 @@ interface Props {
   busy: Set<string>; // lessons being written
   change: (f: (c: Course) => Course, undoText?: string) => void;
   onWrite: (ids: string[]) => void;
+  onImprove: (lessonId: string, ask: AiAsk) => void; // '' = the whole course
   onCover: () => void;
   coverBusy: boolean;
   onPublish: () => void;
 }
 
-const Editor: React.FC<Props> = ({ course, lang, busy, change, onWrite, onCover, coverBusy, onPublish }) => {
+const Editor: React.FC<Props> = ({ course, lang, busy, change, onWrite, onImprove, onCover, coverBusy, onPublish }) => {
   const { remixCourse, t } = useCourseContext();
   const { go, toast } = useShell();
   const remove = useRemoveCourse();
@@ -35,6 +37,7 @@ const Editor: React.FC<Props> = ({ course, lang, busy, change, onWrite, onCover,
   const [rewritten, setRewritten] = useState('');
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [sheet, setSheet] = useState('');
+  const [aiFor, setAiFor] = useState<string | null>(null);
   const [adding, setAdding] = useState<Lesson | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
   const stack = useRef<HTMLDivElement>(null);
@@ -156,6 +159,7 @@ const Editor: React.FC<Props> = ({ course, lang, busy, change, onWrite, onCover,
         <input aria-label={t('ui.courseTitle')} value={course.title} maxLength={120} placeholder={t('ui.courseTitle')} onChange={(e) => change((c) => ({ ...c, title: e.target.value }))} />
         <textarea className="bm-desc" aria-label={t('ui.courseDescription')} rows={2} value={course.description} placeholder={t('ui.courseDescription')} onChange={(e) => change((c) => ({ ...c, description: e.target.value }))} />
         <button className={b('btn soft')} onClick={preview}><BookOpen size={20} />{t('ui.read')}</button>
+        <button className={b('btn soft')} onClick={() => setAiFor('')} disabled={busy.size > 0 || !all.some((x) => !x.lesson.pending)}><Sparkles size={20} />{t('ui.aiTitle')}</button>
         <button className="bm-btn" onClick={onPublish} disabled={!all.some((x) => !x.lesson.pending)}>{t('common.publish')}</button>
         <button className="bm-sq" onClick={(e) => setMenu(e.currentTarget)} aria-label={t('ui.moreOptions')} aria-haspopup="true"><MoreHorizontal size={22} /></button>
       </div>
@@ -193,6 +197,7 @@ const Editor: React.FC<Props> = ({ course, lang, busy, change, onWrite, onCover,
                     {isOpen && (
                       <div className="bm-txt">
                         <input className="bm-lt" aria-label={t('ui.lessonTitle')} value={l.title} placeholder={t('ui.lessonTitle')} onChange={(e) => change((c) => mapLesson(c, l.id, (x) => ({ ...x, title: e.target.value })))} />
+                        {!l.pending && l.content.length > 0 && <div className="bm-add"><button className="bm-aib" disabled={busy.size > 0} onClick={() => setAiFor(l.id)}><Sparkles size={18} />{t('ui.aiLesson')}</button></div>}
                         {l.pending && !writing && <div className="bm-note"><p>{l.goal || t('ui.notWritten')}</p><div><button className="bm-btn" onClick={() => onWrite([l.id])}>{t('ui.writeLesson')}</button></div></div>}
                         {l.content.map((x, k) => (
                           <BlockEditor
@@ -235,6 +240,7 @@ const Editor: React.FC<Props> = ({ course, lang, busy, change, onWrite, onCover,
           { label: t('common.delete'), icon: Trash2, bad: true, run: () => { go('/courses'); remove(course); } },
         ]}
       />
+      {aiFor !== null && <AiSheet course={course} start={aiFor} onClose={() => setAiFor(null)} onRun={onImprove} />}
       {sheet === 'mail' && <EmailSheet open onClose={() => setSheet('')} course={course} />}
       {sheet === 'export' && <ExportSheet open onClose={() => setSheet('')} course={course} />}
       {sheet === 'space' && <WorkspaceSheet open onClose={() => setSheet('')} course={course} />}

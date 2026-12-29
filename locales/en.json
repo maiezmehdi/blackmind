@@ -345,7 +345,9 @@
       "improve": "Improve",
       "enrich": "Enrich",
       "tone": "Tone",
-      "make": "Turn into"
+      "make": "Turn into",
+      "level": "Level",
+      "translate": "Translate"
     },
     "moveUp": "Move up",
     "moveDown": "Move down",
@@ -546,7 +548,14 @@
       "engaging": "Engaging",
       "friendly": "Friendly",
       "academic": "Academic",
-      "persuasive": "Persuasive"
+      "persuasive": "Persuasive",
+      "summarize": "Summarise",
+      "practical": "Practical case",
+      "mistakes": "Common mistakes",
+      "reflection": "Open questions",
+      "professional": "Professional",
+      "humor": "With humour",
+      "kids": "For children"
     },
     "aiDay": "Today’s free AI allowance is used up. It refills every night.",
     "readNow": "Read meanwhile",
@@ -559,6 +568,24 @@
     },
     "planning": "Preparing the outline",
     "planHere": "Answer the question and the outline is written here.",
-    "stepsLabel": "Creation steps"
+    "stepsLabel": "Creation steps",
+    "fold": {
+      "hide": {
+        "comp": "Hide the conversation",
+        "play": "Hide the lesson list",
+        "nav": "Hide the navigation bar"
+      },
+      "show": {
+        "comp": "Show the conversation",
+        "play": "Show the lesson list",
+        "nav": "Show the navigation bar"
+      }
+    },
+    "aiTitle": "Improve with AI",
+    "aiShort": "AI options",
+    "aiLesson": "Improve this lesson with AI",
+    "aiWhere": "Where to act",
+    "wholeCourse": "The whole course",
+    "improving": "Lessons being rewritten: {n}"
   }
 }

@@ -7,13 +7,14 @@ import { b, isCalm, nb } from '../lib/b';
 import { flat } from '../lib/course';
 import { keepText, readDraft, startDraft } from '../lib/draft';
 import { readText, writeText } from '../lib/storage';
-import { briefFor, courseFromPlan, detectLang, drawCover, EditOp, fillMedia, keepMedia, missingMedia, lessonAsText, makeBlock, Plan, planCourse, planEdit, pool, WRITERS, writeLesson } from '../services/courseBuilder';
+import { briefFor, courseFromPlan, detectLang, drawCover, EditOp, fillMedia, keepMedia, missingMedia, lessonAsText, makeBlock, Plan, planCourse, planEdit, pool, refineBlock, translateTitles, WRITERS, writeLesson } from '../services/courseBuilder';
 import { slowPictures } from '../services/ai';
 import { sendCourse } from '../services/sendCourse';
 import Composer from '../components/brand/Composer';
 import Mark from '../components/brand/Mark';
 import Party from '../components/brand/Party';
 import { Bricks } from '../components/brand/Words';
+import { AiAsk } from '../components/create/aiActions';
 import Editor from '../components/create/Editor';
 import Live from '../components/create/Live';
 import { goBack, dropLesson, dropModule, insertLesson, mapBlock, mapLesson, mapModule, newLesson, newModule } from '../components/create/courseEdit';
@@ -25,7 +26,7 @@ const ACTIVE = 'blackmind_active_course_id';
 
 const CreatePage: React.FC = () => {
   const { courses, addCourse, patchCourse, deleteCourse, remixCourse, currentUser, language, t } = useCourseContext();
-  const { go, toast, hideToast } = useShell();
+  const { go, toast, hideToast, fold } = useShell();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const contacts = useContacts();
@@ -128,6 +129,9 @@ const CreatePage: React.FC = () => {
   const planned = !!session?.draft?.modules.length;
   useEffect(() => { if (planned && !session?.auto) setTab('cours'); }, [planned]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The conversation comes back as soon as a message is sent.
+  useEffect(() => { if (session?.thinking) fold(false); }, [session?.thinking]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const change = useCallback((f: (c: Course) => Course, undoText?: string) => {
     if (!editId) return;
     const before = find(editId);
@@ -137,7 +141,7 @@ const CreatePage: React.FC = () => {
   }, [editId, patchCourse, toast, hideToast]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Writes or rewrites lessons side by side; each one's pictures follow at once.
-  const write = async (id: string, jobs: { lessonId: string; instruction?: string }[]): Promise<number> => {
+  const write = async (id: string, jobs: { lessonId: string; instruction?: string }[], to?: string): Promise<number> => {
     patchSession(id, (s) => ({ busy: [...s.busy, ...jobs.map((j) => j.lessonId)] }));
     let ok = 0;
     await pool(jobs, WRITERS, async ({ lessonId, instruction }) => {
@@ -145,8 +149,14 @@ const CreatePage: React.FC = () => {
         const x = flat(c).find((y) => y.lesson.id === lessonId);
         if (c && x) {
           try {
-            const out = await writeLesson(briefFor(c, x.module.title, x.lesson), { lang: c.language || getSession(id)?.lang || language, instruction, current: instruction && x.lesson.content.length ? lessonAsText(x.lesson) : undefined });
-            const content = keepMedia(x.lesson.content, out);
+            const lang = to || c.language || getSession(id)?.lang || language;
+            const old = x.lesson.content;
+            // A lesson with no text of its own, like the final quiz, keeps its shape.
+            const small = instruction && old.length && !old.some((y) => y.type === 'text');
+            const again = (y: ContentBlock) => (typeof y.value === 'object' && y.value ? refineBlock(y, instruction!, lang) : Promise.resolve(y));
+            const out = small ? await Promise.all(old.map(again)) : await writeLesson(briefFor(c, x.module.title, x.lesson), { lang, instruction, current: instruction && old.length ? lessonAsText(x.lesson) : undefined });
+            const content = small ? out : keepMedia(old, out);
+            if (to && !small) await Promise.all(content.map(async (y, k) => { if (y.type === 'overview') content[k] = await again(y); }));
             patchCourse(id, (k) => mapLesson(k, lessonId, (l) => ({ ...l, content, pending: false })));
             fillMedia(content.map((block) => ({ lessonId, block })), getSession(id)?.lang || language, () => false, (l, k, value) => patchCourse(id, (y) => mapBlock(y, l, k, (z) => ({ ...z, value }))));
             ok++;
@@ -155,6 +165,35 @@ const CreatePage: React.FC = () => {
         patchSession(id, (s) => ({ busy: s.busy.filter((k) => k !== lessonId) }));
     });
     return ok;
+  };
+
+  // One action on a lesson, or on every lesson, from the "Improve with AI" sheet.
+  const improve = async (lessonId: string, { label, instruction, lang }: AiAsk) => {
+    if (!course) return;
+    const id = course.id;
+    const before = course;
+    const chosen = flat(course).filter((x) => !x.lesson.pending && x.lesson.content.length && (!lessonId || x.lesson.id === lessonId));
+    if (!chosen.length) return;
+    say(id, { me: true, text: `${label} · ${lessonId ? chosen[0].lesson.title : t('ui.wholeCourse')}` });
+    toast(t('ui.improving', { n: chosen.length }));
+    let good = true;
+    const heads = async () => {
+      if (!lang) return;
+      const texts: Record<string, string> = Object.fromEntries(chosen.map((x) => [x.lesson.id, x.lesson.title]));
+      if (!lessonId) { texts.title = before.title; texts.description = before.description; before.modules.forEach((m) => { texts[m.id] = m.title; }); }
+      try {
+        const out = await translateTitles(texts, instruction);
+        patchCourse(id, (c) => ({
+          ...c, title: out.title || c.title, description: out.description || c.description, language: lessonId ? c.language : lang,
+          modules: c.modules.map((m) => ({ ...m, title: out[m.id] || m.title, lessons: m.lessons.map((l) => ({ ...l, title: out[l.id] || l.title })) })),
+        }));
+      } catch (e: any) { good = false; console.warn('[titles]', e?.message || e); }
+    };
+    const [n] = await Promise.all([write(id, chosen.map((x) => ({ lessonId: x.lesson.id, instruction })), lang), heads()]);
+    good = good && n === chosen.length;
+    if (!find(id)) return;
+    say(id, { text: t(good ? 'ui.changeDone' : n ? 'ui.changePartly' : 'ui.aiFailedLong'), undo: n ? before : undefined, bad: !good });
+    toast(t(good ? 'ui.changeDone' : n ? 'ui.changePartly' : 'ui.aiFailed'), n ? () => patchCourse(id, (c) => goBack(before, c)) : undefined);
   };
 
   const redraw = async (prompt?: string) => {
@@ -317,6 +356,7 @@ const CreatePage: React.FC = () => {
           <Editor
             course={course} lang={course.language || session.lang} busy={new Set(session.busy)} change={change}
             onWrite={async (ids) => { const n = await write(course.id, ids.map((lessonId) => ({ lessonId }))); if (n < ids.length) toast(t('ui.aiFailed')); }}
+            onImprove={improve}
             onCover={() => redraw()} coverBusy={session.coverBusy} onPublish={publish}
           />
         )}

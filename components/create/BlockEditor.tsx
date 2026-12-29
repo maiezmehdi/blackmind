@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Bold, Check, Copy, Download, Highlighter, ImagePlus, Italic, Languages, Loader2, Sparkles, Trash2, Upload } from 'lucide-react';
+import { ArrowDown, ArrowUp, Bold, Check, Copy, Download, Highlighter, ImagePlus, Italic, Loader2, Sparkles, Trash2, Upload } from 'lucide-react';
 import { BlockType, ContentBlock, Course } from '../../types';
 import { useCourseContext } from '../../store/useCourseStore';
 import { b } from '../../lib/b';
@@ -10,8 +10,8 @@ import { downloadMedia, mediaFilename } from '../../services/download';
 import { htmlToMarkdown } from '../../services/htmlToMarkdown';
 import ArModelBlock from '../ArModelBlock';
 import { BlockView, Grow } from '../lesson/Blocks';
-import { Sheet } from '../shell/Overlays';
 import { useShell } from '../shell/ShellContext';
+import { AiChoices } from './aiActions';
 import BlockForm from './BlockForm';
 
 // Tables, code and formulas do not survive a round trip through rich editing:
@@ -62,31 +62,6 @@ const youtubeEmbed = (url: string): string => {
   return id ? `https://www.youtube-nocookie.com/embed/${id}` : url;
 };
 
-export const REFINE: Record<string, string> = {
-  simplify: 'Rewrite more simply: shorter sentences, everyday words, same ideas.',
-  expand: 'Develop this passage: add explanation, detail and context, about twice as long.',
-  examples: 'Keep the text and add one concrete, detailed example.',
-  shorten: 'Shorten to about half, keeping the essential.',
-  expert: 'Raise the level for an expert reader: precise vocabulary, nuance, limits.',
-  clarity: 'Make it clearer: one idea per sentence, explicit links between ideas.',
-  grammar: 'Fix spelling, grammar and style without changing the meaning.',
-  friendly: 'Use a warmer, friendlier tone.',
-  academic: 'Use an academic tone.',
-  persuasive: 'Make it more persuasive, with honest arguments.',
-  storytelling: 'Tell it as a short story that carries the same ideas.',
-  engaging: 'Make it more lively and engaging, speaking directly to the learner.',
-  analogies: 'Keep the text and add a telling analogy.',
-  counterexamples: 'Keep the text and add a counter-example that shows the limit of the idea.',
-};
-// Every action stays in sight, sorted by what the author is after.
-const GROUPS: [string, string[]][] = [
-  ['improve', ['clarity', 'grammar', 'simplify', 'shorten', 'expand']],
-  ['enrich', ['examples', 'analogies', 'counterexamples', 'storytelling', 'engaging']],
-  ['tone', ['friendly', 'academic', 'persuasive', 'expert']],
-];
-const FROM: BlockType[] = ['exercise', 'quiz', 'keypoints', 'steps', 'image'];
-const LANGS: [string, string][] = [['Français', 'French (France)'], ['Français (Canada)', 'French (Canada)'], ['English (US)', 'English (US)'], ['English (UK)', 'English (UK)'], ['Español', 'Spanish (Spain)'], ['Español (México)', 'Spanish (Mexico)'], ['Português', 'Portuguese (Portugal)'], ['Português (Brasil)', 'Portuguese (Brazil)'], ['Deutsch', 'German'], ['Italiano', 'Italian'], ['Nederlands', 'Dutch'], ['العربية', 'Arabic'], ['中文', 'Simplified Chinese'], ['日本語', 'Japanese']];
-
 // A selected passage: only it is rewritten, the rest of the block is untouched.
 export interface Passage { text: string; put: (md: string) => boolean }
 
@@ -104,7 +79,6 @@ const BlockEditor: React.FC<Props> = ({ block, course, open, busy, fresh, first,
   const { toast } = useShell();
   const [ask, setAsk] = useState('');
   const [picked, setPicked] = useState('');
-  const [langs, setLangs] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const source = useMemo(() => block.type === 'text' && needsSource(String(block.value || '')), [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -154,7 +128,7 @@ const BlockEditor: React.FC<Props> = ({ block, course, open, busy, fresh, first,
   if (!open) {
     return (
       <div className={b(`eb ${busy ? 'busy' : ''}`)} data-block={block.id} aria-busy={busy}>
-        <button className="bm-tap" onClick={onOpen} aria-label={t('ui.editBlock', { type: typeName })} />
+        <button className="bm-tap" onClick={onOpen} aria-label={t('ui.editBlock', { type: typeName })}>{smart && <span className="bm-aihint"><Sparkles size={16} />{t('ui.aiShort')}</span>}</button>
         <div inert><BlockView block={block} course={course} fresh={fresh} /></div>
         {!block.value && ['text', 'image', 'video', 'ar'].includes(block.type) && <p className="bm-dim bm-hint">{t('ui.emptyBlock', { type: typeName })}</p>}
       </div>
@@ -167,7 +141,6 @@ const BlockEditor: React.FC<Props> = ({ block, course, open, busy, fresh, first,
     setTimeout(() => onRefine(x, p));
   };
   const about = () => picked || (block.type === 'image' ? block.caption || block.prompt || '' : blockText(block)).slice(0, 1200);
-  const keep = (e: React.MouseEvent) => e.preventDefault();
   const pickFile = async (f?: File) => {
     if (!f) return;
     try { const url = await readImageFile(f); onChange((x) => ({ ...x, value: url }), t('ui.imageImported')); } catch { toast(t('ui.notImage')); }
@@ -186,23 +159,7 @@ const BlockEditor: React.FC<Props> = ({ block, course, open, busy, fresh, first,
               </>
             : <>
                 <p>{picked ? t('ui.onPassage', { text: picked.length > 46 ? `${picked.slice(0, 45)}…` : picked }) : t('ui.onBlock')}</p>
-                {GROUPS.map(([g, keys]) => (
-                  <div key={g} role="group" aria-label={t(`ui.group.${g}`)}>
-                    <span>{t(`ui.group.${g}`)}</span>
-                    <div>
-                      {keys.map((k) => <button key={k} disabled={busy} onMouseDown={keep} onClick={() => refine(REFINE[k])}>{t(`ui.act.${k}`)}</button>)}
-                      {g === 'tone' && <button disabled={busy} onMouseDown={keep} onClick={() => setLangs(true)}><Languages size={18} />{t('create.toolbar.actions.translate')}</button>}
-                    </div>
-                  </div>
-                ))}
-                {block.type === 'text' && (
-                  <div role="group" aria-label={t('ui.group.make')}>
-                    <span>{t('ui.group.make')}</span>
-                    <div>
-                      {FROM.map((k) => <button key={k} disabled={busy} onMouseDown={keep} onClick={() => onMake(k, about())}>{t(`ui.type.${k}`)}</button>)}
-                    </div>
-                  </div>
-                )}
+                <AiChoices busy={busy} onAsk={(a) => refine(a.instruction)} onMake={block.type === 'text' ? (k) => onMake(k, about()) : undefined} />
               </>}
         </div>
       )}
@@ -237,9 +194,6 @@ const BlockEditor: React.FC<Props> = ({ block, course, open, busy, fresh, first,
         <button className="bm-sq" onClick={onDelete} aria-label={t('common.delete')}><Trash2 size={20} /></button>
         <button className={b('btn soft end')} onClick={onClose}>{busy ? <Loader2 size={20} className="bm-spin" /> : <Check size={20} />}{t('ui.ok')}</button>
       </div>
-      <Sheet open={langs} onClose={() => setLangs(false)} title={t('create.toolbar.selectLang')}>
-        <div className="bm-add">{LANGS.map(([name, en]) => <button key={en} onClick={() => { setLangs(false); refine(`Translate everything into ${en}. Natural, idiomatic, nothing left untranslated.`); }}>{name}</button>)}</div>
-      </Sheet>
     </div>
   );
 };
