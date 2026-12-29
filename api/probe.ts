@@ -14,6 +14,7 @@ export default async function handler(req: Request): Promise<Response> {
     async start(c) {
       const t = Date.now();
       const say = (s: string) => c.enqueue(enc.encode(`${((Date.now() - t) / 1000).toFixed(1)}s ${s}\n`));
+      setTimeout(() => { say('STOP'); try { c.close(); } catch {} }, 54000);
       const beat = setInterval(() => c.enqueue(enc.encode(' ')), 3000);
       try {
         let seen = 0;
