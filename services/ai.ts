@@ -120,8 +120,10 @@ export const generateImage = async (prompt: string, ratio = '16:9', variant = 0,
       await call({ kind: 'image', prompt, ratio, variant }, undefined, (d) => { image = d.image || image; });
       if (image) return image;
     } catch (e: any) {
-      if (e?.code !== 'no_image') throw e;
-      slowUntil = Date.now() + 5 * 60000;
+      // One picture refused, or Gemini overloaded for long: only this one is
+      // drawn elsewhere. No credit at all: every picture is, for a while.
+      if (e?.code === 'no_image') slowUntil = Date.now() + 5 * 60000;
+      console.warn('[ai] picture drawn by the free service:', e?.message || e);
     }
   }
   return freeImage(prompt, ratio, variant, first);

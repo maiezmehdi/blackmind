@@ -2,7 +2,8 @@
 // reach the browser. One key writes, one key draws:
 //   GEMINI_TEXT_KEY    text  (else the older name "Gemini")
 //   GEMINI_IMAGE_KEY   images (else GEMINI_API_KEY, else the text key)
-// The same key can serve for both. YOUTUBE_API_KEY finds videos.
+//   CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN   free pictures when Gemini gives none
+// One Gemini key can serve for both. YOUTUBE_API_KEY finds videos.
 //
 // Answers are streamed as server-sent events:
 //   {"text":"…"}      a piece of text, as it is written
@@ -44,7 +45,7 @@ const tire = (model: string, seconds: number) => tired.set(model, Date.now() + s
 const isTired = (model: string) => (tired.get(model) || 0) > Date.now();
 // No picture quota or credit: do not ask again for every picture.
 let imagesOffUntil = 0;
-let lowCostOffUntil = 0;
+const othersOff = new Map<string, number>();
 
 class AiError extends Error {
   constructor(public code: 'no_key' | 'no_image' | 'busy' | 'quota' | 'failed', message: string, public wait = 0, public all = false) { super(message); }
@@ -217,33 +218,67 @@ const lowCost = async (key: string, prompt: string, ratio: string, variant: numb
   throw new AiError(res.status === 429 || res.status >= 500 ? 'busy' : 'failed', `pictures ${res.status} ${why}`, 5);
 };
 
+// Cloudflare Workers AI: FLUX.2, a photo model with a free allowance every day
+// (10,000 "neurons", some tens of pictures) and no billing to switch on.
+const flux = async (prompt: string, ratio: string, variant: number, signal: AbortSignal): Promise<string> => {
+  const [width, height] = SIZES[ratio];
+  const form = new FormData();
+  Object.entries({ prompt: prompt.slice(0, 2000), width, height, seed: variant % 100000 }).forEach(([k, v]) => form.append(k, `${v}`));
+  const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env('CLOUDFLARE_ACCOUNT_ID')}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`, { method: 'POST', signal, headers: { Authorization: `Bearer ${env('CLOUDFLARE_API_TOKEN')}` }, body: form });
+  const raw = await res.text();
+  if (res.ok) {
+    const data = JSON.parse(raw);
+    const image = String(data.result?.image || data.image || '');
+    if (!image) throw new AiError('failed', 'empty picture');
+    // The first characters of the data tell PNG and WebP from JPEG.
+    return `data:image/${image.startsWith('iVBOR') ? 'png' : image.startsWith('UklGR') ? 'webp' : 'jpeg'};base64,${image}`;
+  }
+  const why = `${res.status} ${raw.slice(0, 200)}`;
+  if ([401, 403, 404].includes(res.status) || /3036|daily free allocation/.test(raw)) throw new AiError('no_image', why);
+  throw new AiError(res.status === 429 || res.status >= 500 ? 'busy' : 'failed', why, 5);
+};
+
+const others = [
+  { name: 'flux', ready: () => !!(env('CLOUDFLARE_ACCOUNT_ID') && env('CLOUDFLARE_API_TOKEN')), draw: flux },
+  { name: 'low cost', ready: () => !!env('POLLINATIONS_API_KEY'), draw: (p: string, r: string, v: number, s: AbortSignal) => lowCost(env('POLLINATIONS_API_KEY'), p, r, v, s) },
+];
+
 const draw = async (prompt: string, ratio: string, variant: number, signal: AbortSignal): Promise<string> => {
   const key = imageKey();
+  let refused = true; // Gemini cannot draw at all for now, not just this picture
   if (key && Date.now() > imagesOffUntil) {
     try {
       const res = await ask('image', key, () => ({
         // "No text" alone is weak: naming the genres that carry text and
         // leading with the constraint holds up better.
-        contents: [{ role: 'user', parts: [{ text: `Generate a photographic scene with ZERO text, letters, numbers, captions, labels, watermark or logo anywhere in the frame. This is NOT a poster, NOT a book cover, NOT an infographic, NOT a diagram. Subject: ${prompt}. One clear subject, rich detail, editorial quality.` }] }],
+        contents: [{ role: 'user', parts: [{ text: `Generate a photographic scene with ZERO text, letters, numbers, captions, labels, watermark or logo anywhere in the frame. This is NOT a poster, NOT a book cover, NOT an infographic, NOT a diagram, NOT an illustration, NOT a vector drawing. Subject: ${prompt}. One clear subject, rich detail, editorial quality.` }] }],
         generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: ratio } },
       }), signal);
       let out = '';
       await parts(res, (p) => { if (p.inlineData) out = `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`; });
       if (out) return out;
+      refused = false;
     } catch (e: any) {
       if (signal.aborted) throw e;
-      if (e.code === 'quota' || e.code === 'no_key') imagesOffUntil = Date.now() + 30 * 60000;
       console.warn('[ai] picture:', e?.message || e);
+      // Overloaded: worth a short wait, not a lesser picture.
+      if (e.code === 'busy') throw e;
+      refused = e.code === 'quota' || e.code === 'no_key';
+      // Kept short, so that billing switched on at Google is noticed quickly.
+      if (refused) imagesOffUntil = Date.now() + 5 * 60000;
     }
   }
-  // No paid way left: the page falls back on the free service by itself, whose
-  // limit is counted per visitor.
-  const other = env('POLLINATIONS_API_KEY');
-  if (!other || Date.now() < lowCostOffUntil) throw new AiError('no_image', 'no picture credit');
-  try { return await lowCost(other, prompt, ratio, variant, signal); } catch (e: any) {
-    if (e?.code === 'no_image') lowCostOffUntil = Date.now() + 5 * 60000;
-    throw e;
+  // The next ones, in order. When none is left, the page falls back on the free
+  // service by itself, whose limit is counted per visitor.
+  for (const o of others) {
+    if (!o.ready() || Date.now() < (othersOff.get(o.name) || 0)) continue;
+    try { return await o.draw(prompt, ratio, variant, signal); } catch (e: any) {
+      if (signal.aborted || e?.code === 'busy') throw e;
+      console.warn(`[ai] picture, ${o.name}:`, e?.message || e);
+      if (e?.code === 'no_image') othersOff.set(o.name, Date.now() + 5 * 60000); else refused = false;
+    }
   }
+  throw new AiError(refused ? 'no_image' : 'failed', refused ? 'no picture credit' : 'this picture was refused');
 };
 
 const video = async (query: string, language: string, signal: AbortSignal): Promise<string | null> => {

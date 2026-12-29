@@ -256,10 +256,11 @@ export const pool = async <T,>(items: T[], size: number, work: (item: T, i: numb
   }));
 };
 
-// Pictures are real-looking colour photographs, never flat drawings.
-const KIND = 'Realistic full-colour photograph.';
-const COVER = 'Natural rich colours, beautiful light, one strong subject, sharp detail. Not an illustration, not a vector drawing, no flat shapes, no text.';
-const PHOTO = 'Natural colours, soft directional light, one clear subject, sharp detail. Not an illustration, not a vector drawing, no flat shapes, no text.';
+// Pictures are real-looking colour photographs, never flat drawings. Only what
+// must be seen is described: photo models tend to draw what they are told to avoid.
+const KIND = 'Professional editorial photograph, full colour.';
+const COVER = 'Rich natural colours, beautiful light, one strong subject, real textures, sharp detail, full-frame camera, 35mm lens.';
+const PHOTO = 'Natural colours, soft directional light, one clear subject, real textures, sharp detail, full-frame camera, 50mm lens.';
 export const drawImage = async (prompt: string, variant = 0, first = false): Promise<string> =>
   shrinkImage(await generateImage(`${KIND} ${prompt} ${PHOTO}`, '16:9', variant, first));
 export const drawCover = async (prompt: string, variant = 0): Promise<string> =>
