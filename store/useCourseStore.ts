@@ -108,11 +108,20 @@ const MOCKUP_WORKSPACES: Workspace[] = [
 ];
 
 // Sample courses from earlier versions held one placeholder sentence. Drop them
-// from saved libraries: the real starter courses replace them.
+// from saved libraries, the real starter courses replace them, but only when
+// they are exactly as shipped: anything the author touched is theirs.
+const fingerprint = (c: Course): number => {
+  let h = 5381;
+  for (const ch of c.title + JSON.stringify(c.modules)) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
+  return h;
+};
+const SHIPPED: Record<string, number> = { 'mock-1': 1414608496, 'mock-2': 4253255996, 'mock-3': 2150706686 };
 const isPlaceholder = (c: Course): boolean => {
-  const text = JSON.stringify(c.modules || []);
-  return text.includes('Ce contenu a été généré pour vous donner un aperçu de la structure.')
-    || (/^mock-[123]$/.test(c.id) && text.length < 2200);
+  if (c.id in SHIPPED) return fingerprint(c) === SHIPPED[c.id];
+  const lessons = c.modules.flatMap((m) => m.lessons || []);
+  const [text, picture] = lessons[0]?.content || [];
+  return c.modules.length === 1 && lessons.length === 1 && lessons[0].content?.length === 2 && picture?.type === 'image'
+    && text?.value === `# Bienvenue dans ${c.title}\n\nMerci d'avoir acheté ce cours. Ce contenu a été généré pour vous donner un aperçu de la structure.`;
 };
 
 const STARTER = 'cosmos';
