@@ -7,7 +7,8 @@
 // Answers are streamed as server-sent events:
 //   {"text":"…"}      a piece of text, as it is written
 //   {"image":"data:…"} a picture
-//   {"error":"…","message":"…","wait":seconds}  no_key | no_image | busy | quota | failed
+//   {"restart":true}  the model broke off: forget the text so far, another one starts over
+//   {"error":"…","message":"…","wait":seconds,"all":true when every request should wait}  no_key | no_image | busy | quota | failed
 //   {"done":true}
 export const config = { runtime: 'edge' };
 
@@ -24,22 +25,29 @@ type Kind = 'text' | 'image';
 // Google also retires names regularly: if all are gone, ask which models this
 // key can use and take the newest.
 const known = (kind: Kind): string[] => (kind === 'text'
-  ? [env('GEMINI_TEXT_MODEL'), 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash']
+  ? [env('GEMINI_TEXT_MODEL'), 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash', 'gemini-3.5-flash']
   : [env('GEMINI_IMAGE_MODEL'), 'gemini-3.1-flash-image', 'gemini-2.5-flash-image']).filter(Boolean);
 // How long a model may stay silent before the next one is started beside it.
 const PATIENCE = 4000;
+// A model that never starts, or goes quiet midway, is given up on.
+const START = 45000;
+const STALL = 10000;
 const PATTERN: Record<Kind, RegExp> = {
   text: /^gemini-(\d+(?:\.\d+)?)-flash(-lite)?$/,
   image: /^gemini-(\d+(?:\.\d+)?)-flash(-lite)?-image(?:-preview)?$/,
 };
 const retired = new Set<string>();
 const plain = new Set<string>(); // models that refuse the thinking setting
+// Overloaded or used-up models go to the back of the line for a while.
+const tired = new Map<string, number>();
+const tire = (model: string, seconds: number) => tired.set(model, Date.now() + seconds * 1000);
+const isTired = (model: string) => (tired.get(model) || 0) > Date.now();
 // No picture quota or credit: do not ask again for every picture.
 let imagesOffUntil = 0;
 let lowCostOffUntil = 0;
 
 class AiError extends Error {
-  constructor(public code: 'no_key' | 'no_image' | 'busy' | 'quota' | 'failed', message: string, public wait = 0) { super(message); }
+  constructor(public code: 'no_key' | 'no_image' | 'busy' | 'quota' | 'failed', message: string, public wait = 0, public all = false) { super(message); }
 }
 
 const newest = async (kind: Kind, key: string): Promise<string | null> => {
@@ -73,24 +81,56 @@ const refusal = async (res: Response): Promise<AiError> => {
     if (delay) wait = Math.ceil(parseFloat(delay));
   } catch { /* not JSON */ }
   message = message.slice(0, 300);
-  if (res.status === 429) return /limit: ?0\b|PerDay|per day/i.test(raw) ? new AiError('quota', message) : new AiError('busy', message, wait || 10);
+  if (res.status === 429) return /limit: ?0\b|PerDay|per day/i.test(raw) ? new AiError('quota', message) : new AiError('busy', message, wait || 10, true);
   if (res.status === 503 || res.status === 500) return new AiError('busy', message, 3);
   if (res.status === 401 || res.status === 403 || /API key/i.test(message)) return new AiError('no_key', message);
   return new AiError('failed', `${res.status} ${message}`);
 };
 
-interface Answer { first: string; reader: ReadableStreamDefaultReader<string> }
+interface Answer { model: string; first: any; events: AsyncGenerator<any> }
 
-// Opens one model's answer, up to its first words.
+// Google's event stream, one object at a time. An overload can also be
+// announced here, long after the request was accepted.
+async function* read(body: ReadableStream<Uint8Array>): AsyncGenerator<any> {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    rest += value || '';
+    const lines = rest.split(/\r?\n/);
+    rest = done ? '' : lines.pop()!;
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const data = JSON.parse(line.slice(5));
+      if (data.error) throw new AiError([429, 500, 503].includes(data.error.code) ? 'busy' : 'failed', data.error.message || 'stream error', 2);
+      yield data;
+    }
+    if (done) return;
+  }
+}
+const pieces = (data: any): any[] => (data?.candidates?.[0]?.content?.parts || []).filter((p: any) => !p.thought && (p.text || p.inlineData));
+const ending = (data: any): string => data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || '';
+
+const within = <T,>(ms: number, work: Promise<T>): Promise<T> => {
+  let id: ReturnType<typeof setTimeout>;
+  return Promise.race([work, new Promise<never>((_, no) => { id = setTimeout(() => no(new AiError('busy', 'the model went quiet', 1)), ms); })]).finally(() => clearTimeout(id));
+};
+
+// Opens one model's answer, up to its first real words.
 const openAnswer = async (kind: Kind, model: string, key: string, body: (model: string) => object, signal: AbortSignal): Promise<Answer> => {
   for (let i = 0; ; i++) {
     const res = await fetch(`${API}/models/${model}:streamGenerateContent?alt=sse`, {
       method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body(model)),
     });
     if (res.ok) {
-      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
-      const { value } = await reader.read();
-      return { first: value || '', reader };
+      const events = read(res.body!);
+      let end = '';
+      for (;;) {
+        const { done, value } = await events.next();
+        if (done) throw new AiError('failed', `empty answer (${end || 'no reason'})`);
+        end = ending(value) || end;
+        if (pieces(value).length) return { model, first: value, events };
+      }
     }
     if (res.status === 404) { retired.add(model); throw new AiError('failed', `${model} retired`); }
     if (res.status === 400 && kind === 'text' && i === 0 && /think/i.test(await res.clone().text())) { plain.add(model); continue; }
@@ -101,7 +141,8 @@ const openAnswer = async (kind: Kind, model: string, key: string, body: (model: 
 // The first model that starts to answer wins. The next one is started when the
 // previous one refuses, or stays silent too long.
 const ask = (kind: Kind, key: string, body: (model: string) => object, signal: AbortSignal): Promise<Answer> => new Promise((resolve, reject) => {
-  const line = known(kind).filter((m, i, l) => !retired.has(m) && l.indexOf(m) === i);
+  const line = known(kind).filter((m, i, l) => !retired.has(m) && l.indexOf(m) === i)
+    .sort((x, y) => Number(isTired(x)) - Number(isTired(y)));
   const running = new Map<string, AbortController>();
   const errors: AiError[] = [];
   let over = false;
@@ -126,13 +167,15 @@ const ask = (kind: Kind, key: string, body: (model: string) => object, signal: A
     const ctrl = new AbortController();
     running.set(name, ctrl);
     if (kind === 'text') timer = setTimeout(next, PATIENCE);
-    openAnswer(kind, name, key, body, ctrl.signal).then((answer) => {
+    within(START, openAnswer(kind, name, key, body, ctrl.signal)).then((answer) => {
       if (over) { ctrl.abort(); return; }
       finish(name);
       resolve(answer);
     }, (e) => {
       running.delete(name);
       if (over) return;
+      ctrl.abort();
+      if (e?.code === 'busy') tire(name, e.wait > 5 ? e.wait : 30); else if (e?.code === 'quota') tire(name, 1800);
       errors.push(e instanceof AiError ? e : new AiError('busy', String(e?.message || e), 2));
       next();
     });
@@ -140,25 +183,16 @@ const ask = (kind: Kind, key: string, body: (model: string) => object, signal: A
   next();
 });
 
-// Reads Google's event stream and hands over each part.
-const parts = async ({ first, reader }: Answer, each: (part: any) => void): Promise<string> => {
-  let rest = '';
-  let end = '';
-  const line = (s: string) => {
-    if (!s.startsWith('data:')) return;
-    const data = JSON.parse(s.slice(5));
-    if (data.error) throw new AiError(data.error.code === 429 || data.error.code === 503 ? 'busy' : 'failed', data.error.message || 'stream error', 5);
-    const c = data.candidates?.[0];
-    end = c?.finishReason || data.promptFeedback?.blockReason || end;
-    for (const p of c?.content?.parts || []) if (!p.thought) each(p);
-  };
-  for (let chunk: { done: boolean; value?: string } = { done: false, value: first }; ; chunk = await reader.read()) {
-    rest += chunk.value || '';
-    const lines = rest.split(/\r?\n/);
-    rest = chunk.done ? '' : lines.pop()!;
-    lines.forEach(line);
-    if (chunk.done) return end;
-  }
+// Hands over each piece of the answer. A model that breaks off is remembered.
+const parts = async ({ model, first, events }: Answer, each: (part: any) => void): Promise<void> => {
+  try {
+    for (let data = first; ;) {
+      pieces(data).forEach(each);
+      const { done, value } = await within(STALL, events.next());
+      if (done) return;
+      data = value;
+    }
+  } catch (e) { tire(model, 60); throw e; }
 };
 
 const base64 = (buf: ArrayBuffer): string => {
@@ -256,7 +290,7 @@ export default async function handler(req: Request): Promise<Response> {
         } else {
           const key = textKey();
           if (!key) throw new AiError('no_key', 'no text key');
-          const res = await ask('text', key, (model) => ({
+          const request = (model: string) => ({
             ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             generationConfig: {
@@ -264,16 +298,25 @@ export default async function handler(req: Request): Promise<Response> {
               ...(body.json ? { responseMimeType: 'application/json' } : {}),
               ...thinking(model),
             },
-          }), stop.signal);
-          let any = false;
-          const end = await parts(res, (p) => { if (p.text) { any = true; send({ text: p.text }); } });
-          if (!any) throw new AiError('failed', `empty answer (${end || 'no reason'})`);
+          });
+          for (let i = 0; ; i++) {
+            const one = new AbortController();
+            const halt = () => one.abort();
+            stop.signal.addEventListener('abort', halt, { once: true });
+            const res = await ask('text', key, request, one.signal);
+            try { await parts(res, (p) => send({ text: p.text || '' })); break; } catch (e: any) {
+              one.abort();
+              if (stop.signal.aborted || i >= 2) throw e;
+              console.warn('[ai]', res.model, 'broke off:', e?.message || e);
+              send({ restart: true });
+            } finally { stop.signal.removeEventListener('abort', halt); }
+          }
         }
         send({ done: true });
       } catch (e: any) {
         if (!stop.signal.aborted) {
           console.warn('[ai]', body.kind || 'text', e?.message || e);
-          send({ error: e?.code || 'failed', message: String(e?.message || e).slice(0, 300), wait: e?.wait || 0 });
+          send({ error: e?.code || 'failed', message: String(e?.message || e).slice(0, 300), wait: e?.wait || 0, all: !!e?.all });
         }
       }
       clearInterval(beat);

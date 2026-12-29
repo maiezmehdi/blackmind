@@ -3,7 +3,7 @@
 
 export type AiCode = 'no_key' | 'no_image' | 'busy' | 'quota' | 'failed';
 export class AiError extends Error {
-  constructor(public code: AiCode, message: string, public wait = 0) { super(message); this.name = 'AiError'; }
+  constructor(public code: AiCode, message: string, public wait = 0, public all = false) { super(message); this.name = 'AiError'; }
 }
 export interface TextOptions {
   json?: boolean; maxTokens?: number; signal?: AbortSignal;
@@ -11,7 +11,8 @@ export interface TextOptions {
 }
 
 // A per-minute limit concerns every request at once: when one meets it, all
-// wait for the same moment instead of each discovering it.
+// wait for the same moment instead of each discovering it. An overloaded model
+// only delays the request that met it.
 let quietUntil = 0;
 const pause = (until: number, signal?: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
   const stopped = () => { clearTimeout(id); reject(new DOMException('stopped', 'AbortError')); };
@@ -28,7 +29,7 @@ const once = async (body: object, signal: AbortSignal | undefined, each: (data: 
   const line = (s: string) => {
     if (!s.startsWith('data:')) return;
     const data = JSON.parse(s.slice(5));
-    if (data.error) throw new AiError(data.error, data.message || data.error, data.wait);
+    if (data.error) throw new AiError(data.error, data.message || data.error, data.wait, data.all);
     if (data.done) done = true; else each(data);
   };
   for (;;) {
@@ -54,14 +55,19 @@ const call = async (body: object, signal: AbortSignal | undefined, each: (data: 
       if (!busy || i >= TRIES) throw e;
       const wait = Math.min(60, e.wait || 2 * i) * 1000;
       console.warn(`[ai] busy, next try in ${wait / 1000}s:`, e.message);
-      quietUntil = Math.max(quietUntil, Date.now() + wait);
+      if (e.all) quietUntil = Math.max(quietUntil, Date.now() + wait); else await pause(Date.now() + wait, signal);
     }
   }
 };
 
 export const generateText = async (system: string, prompt: string, { json, maxTokens, signal, onText }: TextOptions = {}): Promise<string> => {
   let text = '';
-  await call({ kind: 'text', system, prompt, json, maxTokens }, signal, (d) => { text += d.text || ''; onText?.(text); }, () => { text = ''; });
+  let shown = 0; // after a restart, wait for the new text to catch up
+  await call({ kind: 'text', system, prompt, json, maxTokens }, signal, (d) => {
+    if (d.restart) { text = ''; return; }
+    text += d.text || '';
+    if (text.length > shown) { shown = text.length; onText?.(text); }
+  }, () => { text = ''; });
   text = text.trim();
   if (!text || (json && !text.includes('{'))) throw new AiError('failed', `unusable answer: ${text.slice(0, 80)}`);
   return text;
