@@ -85,11 +85,36 @@ export const findYoutubeVideo = async (query: string, language = 'fr'): Promise<
 
 // Pulls the JSON object out of an answer, whatever surrounds it, and fixes the
 // two slips models make: a key echoed as its own value, and trailing commas.
-export const extractJson = (s: string): string => {
-  const plain = String(s || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json/gi, '').replace(/```/g, '');
+const mend = (s: string): string => s.replace(/"(\w+)"\s*:\s*"\1"\s*:/g, '"$1":').replace(/,(\s*[}\]])/g, '$1');
+
+// The complete {…} objects found directly inside a list, read one by one.
+const objects = (s: string, from: number): string[] => {
+  const out: string[] = [];
+  let depth = 0; let start = -1; let text = false;
+  for (let i = from; i < s.length; i++) {
+    const ch = s[i];
+    if (text) { if (ch === '\\') i++; else if (ch === '"') text = false; continue; }
+    if (ch === '"') text = true;
+    else if (ch === '{') { if (!depth++) start = i; }
+    else if (ch === '}') { if (depth && !--depth) out.push(s.slice(start, i + 1)); }
+  }
+  return out;
+};
+
+export const parseJson = (raw: string): any => {
+  const plain = String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^\s*```(?:json)?|```\s*$/gi, '');
   const start = plain.indexOf('{');
   const end = plain.lastIndexOf('}');
-  return (start >= 0 && end > start ? plain.slice(start, end + 1) : plain.trim())
-    .replace(/"(\w+)"\s*:\s*"\1"\s*:/g, '"$1":')
-    .replace(/,(\s*[}\]])/g, '$1');
+  const body = start >= 0 && end > start ? plain.slice(start, end + 1) : plain.trim();
+  try { return JSON.parse(mend(body)); } catch (e) {
+    // One slip in a long lesson must not cost the whole lesson: keep every
+    // block that can be read.
+    const list = /"(?:blocks|content)"\s*:\s*\[/.exec(body);
+    if (!list) throw e;
+    const blocks = objects(body, list.index + list[0].length)
+      .map((x) => { try { return JSON.parse(mend(x)); } catch { try { return JSON.parse(mend(x).replace(/([{,]\s*)([A-Za-z]\w*)\s*:/g, '$1"$2":')); } catch { return null; } } })
+      .filter(Boolean);
+    if (!blocks.length) throw e;
+    return { blocks };
+  }
 };

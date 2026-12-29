@@ -2,7 +2,7 @@ import { BlockType, ContentBlock, Course, Lesson, Module } from '../types';
 import { uid } from '../lib/b';
 import { blockText, flat, questionsOf } from '../lib/course';
 import { shrinkImage } from '../lib/images';
-import { extractJson, findYoutubeVideo, generateImage, generateText, TextOptions } from './ai';
+import { parseJson, findYoutubeVideo, generateImage, generateText, TextOptions } from './ai';
 
 // A course is written in two steps: a plan, then one call per lesson. Asking
 // for everything in a single answer left a few lines per lesson, because the
@@ -40,7 +40,7 @@ const askJson = async (system: string, user: string, opts: TextOptions): Promise
   let last: any;
   for (let i = 0; i < 2; i++) {
     const raw = await generateText(system, user, { ...opts, json: true });
-    try { return JSON.parse(extractJson(raw)); } catch (e) { last = e; }
+    try { return parseJson(raw); } catch (e) { last = e; }
   }
   throw last;
 };
@@ -196,6 +196,11 @@ Answer with JSON only: {"blocks":[ ... ]}`;
     } catch (e) { if (o.signal?.aborted) throw e; }
   }
   if (!best.length) throw new Error('empty lesson');
+  // Every lesson gets its picture, even when the writer forgot it.
+  if (!o.instruction && !best.some((x) => x.type === 'image')) {
+    const at = best.findIndex((x, i) => i > 0 && x.type === 'text');
+    best.splice(at < 0 ? best.length : at + 1, 0, { id: uid('b-'), type: 'image', value: '', prompt: `A concrete scene or object that shows: ${brief.title}. ${brief.goal || ''}`.trim(), caption: '' });
+  }
   return best;
 };
 
