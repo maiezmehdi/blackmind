@@ -1,40 +1,39 @@
-// Temporary, preview deployments only: how fast each model answers.
+// Temporary, preview deployments only: writes a real course and times it.
+import ai from './ai';
+import { planCourse, writeLesson, outlineOf, pool } from '../services/courseBuilder';
+import { generateImage } from '../services/ai';
+import { blockText } from '../lib/course';
 export const config = { runtime: 'edge' };
-const API = 'https://generativelanguage.googleapis.com/v1beta/models';
-const NAMES = ['Gemini', 'Geminii', 'Geminiii', 'GEMINI_API_KEY', 'Geminikey', 'Geminiapikey', 'GEMINI_TEXT_KEY', 'GEMINI_IMAGE_KEY'];
 export default async function handler(req: Request): Promise<Response> {
   if (process.env.VERCEL_ENV !== 'preview') return new Response('Not found', { status: 404 });
-  const jobs = (new URL(req.url).searchParams.get('jobs') || '').split(',').slice(0, 8).map((x) => x.split(':'));
+  const url = new URL(req.url);
+  const topic = (url.searchParams.get('topic') || 'Comprendre les trous noirs, pour des adultes curieux').slice(0, 200);
+  const real = globalThis.fetch;
+  globalThis.fetch = ((u: any, o: any) => (u === '/api/ai' ? ai(new Request(`${url.origin}/api/ai`, { ...o, headers: { ...o.headers, origin: url.origin, host: url.host } })) : real(u, o))) as any;
   const enc = new TextEncoder();
   return new Response(new ReadableStream({
     async start(c) {
-      const beat = setInterval(() => c.enqueue(enc.encode(' \n')), 3000);
-      c.enqueue(enc.encode(' \n'));
-      await Promise.all(jobs.map(async ([name, model, think]) => {
-        const say = (s: string) => c.enqueue(enc.encode(`${name} ${model} ${think || '-'} ${s}\n`));
-        if (!NAMES.includes(name) || !/^gemini-[\w.-]+$/.test(model || '')) return say('?');
-        const t = Date.now();
-        const s = () => ((Date.now() - t) / 1000).toFixed(1);
-        let first = ''; let chars = 0; let use: any = {};
-        try {
-          const r = await fetch(`${API}/${model}:streamGenerateContent?alt=sse`, {
-            method: 'POST', signal: AbortSignal.timeout(50000), headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env[name]!.trim() },
-            body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Écris une leçon complète de 900 mots sur la formation des trous noirs, pour débutants, avec un exemple développé, un exercice corrigé et trois questions. Réponds en JSON : {"blocks":[{"type":"text","value":"Markdown"}]}' }] }], generationConfig: { maxOutputTokens: 16000, responseMimeType: 'application/json', ...(think ? { thinkingConfig: { thinkingLevel: think } } : {}) } }),
-          });
-          if (!r.ok) return say(`HTTP ${r.status} ${s()}s ${(await r.text()).replace(/\s+/g, ' ').slice(0, 260)}`);
-          const rd = r.body!.pipeThrough(new TextDecoderStream()).getReader();
-          let rest = '';
-          for (;;) {
-            const { done, value } = await rd.read();
-            rest += value || '';
-            const l = rest.split(/\r?\n/); rest = l.pop()!;
-            for (const x of l) if (x.startsWith('data:')) { const d = JSON.parse(x.slice(5)); use = d.usageMetadata || use; for (const p of d.candidates?.[0]?.content?.parts || []) if (p.text && !p.thought) { first ||= s(); chars += p.text.length; } }
-            if (done) break;
-          }
-          say(`first ${first}s total ${s()}s chars ${chars} out ${use.candidatesTokenCount} thoughts ${use.thoughtsTokenCount || 0}`);
-        } catch (e: any) { say(`${e?.name} ${s()}s first ${first} chars ${chars}`); }
-      }));
-      clearInterval(beat); c.close();
+      const t = Date.now();
+      const say = (s: string) => c.enqueue(enc.encode(`${((Date.now() - t) / 1000).toFixed(1)}s ${s}\n`));
+      const beat = setInterval(() => c.enqueue(enc.encode(' ')), 3000);
+      try {
+        let seen = 0;
+        const { plan, commentary } = await planCourse(topic, [], { lang: 'fr', force: true, onDraft: (d) => { if (d.text && !seen) { seen = 1; say('first words'); } if (d.titles.length && seen < 2) { seen = 2; say('first title'); } } });
+        say(`plan: ${commentary}`);
+        if (!plan) return;
+        say(JSON.stringify(plan));
+        const pic = url.searchParams.has('image') ? generateImage(plan.cover, '16:9').then((d) => say(`image ${d.slice(0, 22)} ${d.length}`), (e) => say(`image ${e.message}`)) : null;
+        const jobs = plan.modules.flatMap((m) => m.lessons.map((l) => ({ m, l })));
+        await pool(jobs, 6, async ({ m, l }, i) => {
+          const s = Date.now();
+          try {
+            const out = await writeLesson({ courseTitle: plan.title, level: plan.level, outline: outlineOf(plan.modules), module: m.title, title: l.title, goal: l.goal, ideas: l.ideas, video: l.video }, { lang: 'fr' });
+            say(`lesson ${i + 1} in ${((Date.now() - s) / 1000).toFixed(1)}s, ${out.reduce((n, x) => n + blockText(x).split(/\s+/).length, 0)} words: ${out.map((x) => x.type).join(' ')}`);
+            if (i === 0) say(JSON.stringify(out));
+          } catch (e: any) { say(`lesson ${i + 1} FAILED ${e.code} ${e.message}`); }
+        });
+        say('all lessons'); await pic;
+      } catch (e: any) { say(`FAILED ${e.code} ${e.message}`); } finally { clearInterval(beat); c.close(); }
     },
   }));
 }
