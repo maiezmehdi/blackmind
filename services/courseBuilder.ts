@@ -85,7 +85,7 @@ B) PLAN. A course outline that takes the learner from zero to a real result.
 - Lesson titles say the idea itself ("The Big Bang was not an explosion"), never "Introduction", "Conclusion" or "Chapter 1".
 - goal: what the learner can do after the lesson. ideas: 3 to 5 precise points, examples or facts the lesson must cover. No overlap between lessons.
 - video: a YouTube search query, on at most one lesson per module where seeing it moving really helps; otherwise "".
-- cover: one sentence in English describing a striking picture for the cover, with no text in it.
+- cover: one sentence in English describing a striking colour photograph for the cover: a real scene or object, never a drawing, a diagram or a screen, with no text in it.
 
 commentary: one or two friendly sentences to the author.
 Answer with JSON only:
@@ -104,7 +104,7 @@ or
 
 const LESSON_SCHEMA = `BLOCKS you can use:
 {"type":"text","value":"Markdown. Use ## for section titles; lists, tables, **bold**, code fences with a language, and $...$ for formulas when they help."}
-{"type":"image","prompt":"English description of one precise scene or object that teaches something, no text in the picture","caption":"what to notice"}
+{"type":"image","prompt":"English description of a colour photograph: one precise real scene or object that teaches something, never a drawing, a diagram or a screenshot, no text in it","caption":"what to notice"}
 {"type":"insight","value":{"kind":"idea" or "example" or "warning","title":"","content":"Markdown"}}
 {"type":"steps","value":{"title":"","steps":[{"title":"","text":"Markdown"}]}}
 {"type":"compare","value":{"title":"","left":{"title":"","points":[""]},"right":{"title":"","points":[""]}}}
@@ -236,13 +236,14 @@ export const pool = async <T,>(items: T[], size: number, work: (item: T, i: numb
   }));
 };
 
-// Pictures share one look: the black, white and light of the brand.
-const COVER = 'Black and white studio photograph, deep black background, one soft light from the upper left, a single strong subject made of simple volumes, minimal, fine grain, no text, no people.';
-const PHOTO = 'Editorial photograph, restrained neutral tones, dark background, soft directional light, one clear subject, no text. Use colour only if the subject cannot be understood without it.';
+// Pictures are real-looking colour photographs, never flat drawings.
+const KIND = 'Realistic full-colour photograph.';
+const COVER = 'Natural rich colours, beautiful light, one strong subject, sharp detail. Not an illustration, not a vector drawing, no flat shapes, no text.';
+const PHOTO = 'Natural colours, soft directional light, one clear subject, sharp detail. Not an illustration, not a vector drawing, no flat shapes, no text.';
 export const drawImage = async (prompt: string, variant = 0, first = false): Promise<string> =>
-  shrinkImage(await generateImage(`${prompt} ${PHOTO}`, '16:9', variant, first));
+  shrinkImage(await generateImage(`${KIND} ${prompt} ${PHOTO}`, '16:9', variant, first));
 export const drawCover = async (prompt: string, variant = 0): Promise<string> =>
-  shrinkImage(await generateImage(`${prompt} ${COVER}`, '16:9', variant, true), 1400, 0.82, true);
+  shrinkImage(await generateImage(`${KIND} ${prompt} ${COVER}`, '16:9', variant, true));
 
 const needsMedia = (x: ContentBlock) => (x.type === 'image' && !x.value && !!x.prompt) || (x.type === 'video' && !!x.value?.query);
 
@@ -393,7 +394,7 @@ If the author asks a question or just talks, answer in "commentary" with no ops.
 {"op":"move","lessonId":"","moduleId":"","position":0}
 {"op":"delete","id":"lesson or module id"}   only when the author clearly asks to remove it
 {"op":"course","title":"","description":""}
-{"op":"cover","prompt":"English description of the new cover picture, no text in it"}
+{"op":"cover","prompt":"English description of the new cover, a colour photograph of a real scene or object, no text in it"}
 The course is written in ${course.language === 'en' ? 'English' : course.language === 'fr' ? 'French' : 'the language of its outline'}: titles, goals, topics and instructions about its content use that language unless the author asks for a translation. Only commentary and suggestions follow the author's language.
 Use only ids from the outline. commentary: one or two natural sentences in the present ("I am adding…"), never claiming something you did not list. suggestions: 2 or 3 short next requests.
 Answer with JSON only: {"commentary":"","suggestions":[""],"ops":[]}`;

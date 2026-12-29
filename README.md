@@ -50,3 +50,8 @@ are required.
 
 > The keys are read by the server functions in `api/` and never reach the
 > browser. Set a spending limit on any key that has billing enabled.
+
+## Cover photographs
+
+The photos in `public/covers` come from Unsplash and are used under the
+[Unsplash licence](https://unsplash.com/license) (free use, no attribution required).

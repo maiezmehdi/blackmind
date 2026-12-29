@@ -1,12 +1,11 @@
 import React, { useId, useState } from 'react';
-import { ArrowRight, Check, ExternalLink, Search, TriangleAlert, X } from 'lucide-react';
+import { ArrowRight, Check, ExternalLink, Image as ImageIcon, Search, TriangleAlert, X } from 'lucide-react';
 import { ContentBlock, Course, Lesson } from '../../types';
 import { useCourseContext } from '../../store/useCourseStore';
 import { b, nb } from '../../lib/b';
 import { flat, hash, minutesFor, questionsOf } from '../../lib/course';
 import { readText, writeText } from '../../lib/storage';
 import ArModelBlock from '../ArModelBlock';
-import { BlockArt } from '../brand/Art';
 import { BrickText } from '../brand/Words';
 import Markdown from './Markdown';
 import Widget from './Widgets';
@@ -25,7 +24,7 @@ const Picture: React.FC<P> = ({ block }) => {
         ? <div className="bm-draw" role="img" aria-label={caption} dangerouslySetInnerHTML={{ __html: FIGURES[block.value.slice(4)] || '' }} />
         : block.value && !bad
         ? <img src={block.value} alt={caption} loading="lazy" onError={() => setBad(true)} />
-        : <div className="bm-ph"><BlockArt seed={hash(block.id + (block.prompt || ''))} still /></div>}
+        : <div className="bm-ph" aria-hidden="true"><ImageIcon size={34} strokeWidth={1.6} /></div>}
       {caption && <figcaption>{nb(caption)}</figcaption>}
     </figure>
   );

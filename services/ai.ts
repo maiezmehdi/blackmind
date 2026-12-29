@@ -98,7 +98,7 @@ const freeImage = (prompt: string, ratio: string, variant: number, first: boolea
     try {
       const [width, height] = SIZES[ratio] || SIZES['16:9'];
       const q = new URLSearchParams({ width: `${width}`, height: `${height}`, seed: `${variant % 100000}`, nologo: 'true' });
-      const res = await fetch(`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.slice(0, 320))}?${q}`);
+      const res = await fetch(`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.slice(0, 480))}?${q}`);
       if (!res.ok || !res.headers.get('content-type')?.startsWith('image/')) throw new AiError('busy', `free picture ${res.status}`);
       const blob = await res.blob();
       const reader = new FileReader();
