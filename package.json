@@ -10,8 +10,6 @@
     "lint": "tsc --noEmit && node scripts/check-i18n.mjs"
   },
   "dependencies": {
-    "@google/genai": "^1.52.0",
-    "@huggingface/inference": "^4.13.23",
     "docx": "^9.7.1",
     "dompurify": "^3.5.2",
     "framer-motion": "^12.42.2",

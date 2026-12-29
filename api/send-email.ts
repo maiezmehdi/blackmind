@@ -1,7 +1,5 @@
-// Vercel Edge Function — the only server-side code in this app. RESEND_API_KEY
-// must stay here, never in vite.config.ts's `define` block: that inlines
-// values into the client bundle, which is fine for the free-tier keys
-// elsewhere in this app but not for an email-sending credential.
+// Vercel Edge Function. RESEND_API_KEY stays here, never in vite.config.ts's
+// `define` block, which ends up in the public code.
 export const config = { runtime: 'edge' };
 
 export default async function handler(req: Request): Promise<Response> {

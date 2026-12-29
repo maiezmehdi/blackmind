@@ -1,5 +1,6 @@
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { loadCode, loadMath } from './cdn';
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -32,13 +33,15 @@ export const renderMarkdown = (md: unknown): string => {
   return DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select'], FORBID_ATTR: ['style'] });
 };
 
-// Formulas and code colours are applied by two scripts loaded from a CDN.
-// Both may be missing (offline, blocked): the text stays readable without them.
-export const enhance = (el: HTMLElement | null): void => {
+// Formulas and code colours come from two CDN scripts, fetched only for a text
+// that needs them. Without them (offline, blocked) the text stays readable.
+export const enhance = async (el: HTMLElement | null): Promise<void> => {
   if (!el) return;
   const w = window as any;
-  try {
-    w.renderMathInElement?.(el, {
+  const codes = el.querySelectorAll('pre code:not([data-highlighted])');
+  const math = /\$[^$]+\$|\\\(|\\\[/.test(el.textContent || '');
+  await Promise.all([
+    math && loadMath().then(() => el.isConnected && w.renderMathInElement?.(el, {
       delimiters: [
         { left: '$$', right: '$$', display: true },
         { left: '\\[', right: '\\]', display: true },
@@ -46,9 +49,7 @@ export const enhance = (el: HTMLElement | null): void => {
         { left: '$', right: '$', display: false },
       ],
       throwOnError: false,
-    });
-    if (w.hljs) el.querySelectorAll('pre code:not([data-highlighted])').forEach((c) => w.hljs.highlightElement(c));
-  } catch (e) {
-    console.warn('[markdown] enhance skipped', e);
-  }
+    })),
+    codes.length && loadCode().then(() => codes.forEach((c) => c.isConnected && w.hljs?.highlightElement(c))),
+  ].map((p) => Promise.resolve(p).catch((e) => console.warn('[markdown]', e?.message || e))));
 };

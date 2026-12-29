@@ -7,8 +7,7 @@ import { b, isCalm, nb } from '../lib/b';
 import { flat } from '../lib/course';
 import { keepText, readDraft, startDraft } from '../lib/draft';
 import { readText, writeText } from '../lib/storage';
-import { hasTextProvider } from '../services/geminiService';
-import { briefFor, courseFromPlan, detectLang, drawCover, EditOp, fillMedia, keepMedia, lessonAsText, makeBlock, Plan, planCourse, planEdit, writeLesson } from '../services/courseBuilder';
+import { briefFor, courseFromPlan, detectLang, drawCover, EditOp, fillMedia, keepMedia, lessonAsText, makeBlock, Plan, planCourse, planEdit, pool, WRITERS, writeLesson } from '../services/courseBuilder';
 import { sendCourse } from '../services/sendCourse';
 import Composer from '../components/brand/Composer';
 import Mark from '../components/brand/Mark';
@@ -16,7 +15,7 @@ import Party from '../components/brand/Party';
 import Tower, { Floor } from '../components/brand/Tower';
 import { Bricks } from '../components/brand/Words';
 import Editor from '../components/create/Editor';
-import { dropLesson, dropModule, insertLesson, mapBlock, mapLesson, mapModule, newLesson, newModule } from '../components/create/courseEdit';
+import { goBack, dropLesson, dropModule, insertLesson, mapBlock, mapLesson, mapModule, newLesson, newModule } from '../components/create/courseEdit';
 import { begin, Build, getSession, history, openSession, patchSession, renameSession, runBuild, say, Session, stopBuild, useSession } from '../components/create/session';
 import { mailError, MailCard, MailPlan, useContacts } from '../components/create/Sheets';
 import { DockSlot, useShell } from '../components/shell/ShellContext';
@@ -33,6 +32,10 @@ const floorsOf = (course: Course | undefined, x: Build | null): Floor[] => {
     return { label: nb(m.title), p: own.length ? own.reduce((n, l) => n + p(l.id), 0) / own.length : 1 };
   });
 };
+
+// While the plan is being written, its lessons take their floor one by one.
+const planFloors = (titles: string[] = []): Floor[] =>
+  Array.from({ length: Math.max(4, Math.min(8, titles.length)) }, (_, i) => ({ label: nb(titles.length > 8 ? titles[titles.length - 8 + i] : titles[i] || ''), p: 0 }));
 
 const CreatePage: React.FC = () => {
   const { courses, addCourse, patchCourse, deleteCourse, remixCourse, currentUser, language, t } = useCourseContext();
@@ -54,8 +57,8 @@ const CreatePage: React.FC = () => {
   const find = (id: string) => latest.current.find((c) => c.id === id);
 
   const failure = useCallback((e: any): string => {
-    if (!hasTextProvider()) return t('ui.noAi');
-    return t(/429|quota|rate|RESOURCE_EXHAUSTED/i.test(String(e?.message || e)) ? 'ui.aiQuota' : 'ui.aiFailedLong');
+    if (e?.code === 'no_key') return t('ui.noAi');
+    return t(e?.code === 'quota' ? 'ui.aiDay' : e?.code === 'busy' ? 'ui.aiQuota' : 'ui.aiFailedLong');
   }, [t]);
 
   const mailNow = useCallback(async (id: string, plan: MailPlan, c: Course) => {
@@ -65,7 +68,7 @@ const CreatePage: React.FC = () => {
   }, [t]);
 
   const build = async (c: Course, plan: Plan, s: Session) => {
-    const r = await runBuild(c, plan, { lang: s.lang, source: s.source?.text, patch: patchCourse, finalTitle: t(s.lang === language ? 'ui.finalQuiz' : s.lang === 'en' ? 'ui.finalQuizEn' : 'ui.finalQuizFr') });
+    const r = await runBuild(c, plan, { lang: s.lang, source: s.source?.text, patch: patchCourse, patience: s.auto ? 40000 : 6000, finalTitle: t(s.lang === language ? 'ui.finalQuiz' : s.lang === 'en' ? 'ui.finalQuizEn' : 'ui.finalQuizFr') });
     if (r.stopped) {
       patchSession(c.id, (x) => ({ build: null, mail: x.mail?.state === 'sent' ? x.mail : null }));
       if (r.written) say(c.id, { text: t('ui.stoppedKept', { n: r.written }) });
@@ -78,7 +81,7 @@ const CreatePage: React.FC = () => {
     }
     // Let the eye open before showing the course.
     patchSession(c.id, (x) => ({ build: x.build && { ...x.build, phase: 'end' } }));
-    await new Promise((ok) => setTimeout(ok, isCalm() ? 300 : 2300));
+    await new Promise((ok) => setTimeout(ok, isCalm() ? 200 : 1700));
     patchSession(c.id, { build: null, fresh: true });
     say(c.id, { text: r.failed ? t('ui.readyBut', { n: r.failed }) : t('ui.ready', { n: r.written }), suggestions: [1, 2, 3].map((n) => t(`ui.next${n}`)) });
     const mail = getSession(c.id)?.mail;
@@ -94,10 +97,10 @@ const CreatePage: React.FC = () => {
     say(id, { me: true, text: message });
     const ctrl = begin(id);
     try {
-      const reply = await planCourse(message, past, { lang, force: s.auto, source: s.source?.text, signal: ctrl.signal });
+      const reply = await planCourse(message, past, { lang, force: s.auto, source: s.source?.text, signal: ctrl.signal, onDraft: (draft) => patchSession(id, (x) => (x.draft?.text === draft.text && x.draft.titles.length === draft.titles.length ? {} : { draft })) });
       if (ctrl.signal.aborted) return;
       if (reply.commentary || !reply.plan) say(id, { text: reply.commentary || t('ui.tellMore'), suggestions: reply.plan ? undefined : reply.suggestions });
-      patchSession(id, { thinking: false });
+      patchSession(id, { thinking: false, draft: undefined });
       if (!reply.plan) return;
       const c = courseFromPlan(reply.plan, currentUser?.name || '', lang);
       addCourse(c);
@@ -109,7 +112,7 @@ const CreatePage: React.FC = () => {
     } catch (e: any) {
       if (ctrl.signal.aborted) return;
       console.warn('[create]', e?.message || e);
-      patchSession(id, { thinking: false });
+      patchSession(id, { thinking: false, draft: undefined });
       say(id, { text: failure(e), bad: true, retry: message });
     }
   };
@@ -140,18 +143,15 @@ const CreatePage: React.FC = () => {
     if (!editId) return;
     const before = find(editId);
     patchCourse(editId, f);
-    if (undoText && before) toast(undoText, () => patchCourse(editId, () => before));
+    if (undoText && before) toast(undoText, () => patchCourse(editId, (c) => goBack(before, c)));
     else hideToast();
   }, [editId, patchCourse, toast, hideToast]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Writes or rewrites lessons, two at a time, then fetches their pictures.
+  // Writes or rewrites lessons side by side; each one's pictures follow at once.
   const write = async (id: string, jobs: { lessonId: string; instruction?: string }[]): Promise<number> => {
     patchSession(id, (s) => ({ busy: [...s.busy, ...jobs.map((j) => j.lessonId)] }));
-    const media: { lessonId: string; block: ContentBlock }[] = [];
-    let ok = 0; let next = 0;
-    const work = async () => {
-      while (next < jobs.length) {
-        const { lessonId, instruction } = jobs[next++];
+    let ok = 0;
+    await pool(jobs, WRITERS, async ({ lessonId, instruction }) => {
         const c = find(id);
         const x = flat(c).find((y) => y.lesson.id === lessonId);
         if (c && x) {
@@ -159,15 +159,12 @@ const CreatePage: React.FC = () => {
             const out = await writeLesson(briefFor(c, x.module.title, x.lesson), { lang: c.language || getSession(id)?.lang || language, instruction, current: instruction && x.lesson.content.length ? lessonAsText(x.lesson) : undefined });
             const content = keepMedia(x.lesson.content, out);
             patchCourse(id, (k) => mapLesson(k, lessonId, (l) => ({ ...l, content, pending: false })));
-            content.forEach((block) => media.push({ lessonId, block }));
+            fillMedia(content.map((block) => ({ lessonId, block })), getSession(id)?.lang || language, () => false, (l, k, value) => patchCourse(id, (y) => mapBlock(y, l, k, (z) => ({ ...z, value }))));
             ok++;
           } catch (e: any) { console.warn('[lesson]', e?.message || e); }
         }
         patchSession(id, (s) => ({ busy: s.busy.filter((k) => k !== lessonId) }));
-      }
-    };
-    await Promise.all([work(), work()]);
-    fillMedia(media, getSession(id)?.lang || language, undefined, (l, k, value) => patchCourse(id, (c) => mapBlock(c, l, k, (y) => ({ ...y, value }))));
+    });
     return ok;
   };
 
@@ -289,7 +286,7 @@ const CreatePage: React.FC = () => {
   const asking = !course;
   const total = x && course ? new Set([...x.done, ...x.failed, ...x.busy, ...flat(course).filter((l) => l.lesson.pending).map((l) => l.lesson.id)]).size : 0;
   const count = x ? x.done.length + x.failed.length : 0;
-  const now = !x ? '' : x.phase === 'write' ? t('ui.now.write', { title: x.writing }) : x.phase === 'draw' ? t('ui.now.draw') : x.phase === 'quiz' ? t('ui.now.quiz') : t('ui.now.end');
+  const now = !x ? '' : x.phase === 'write' ? t('ui.now.write', { title: x.writing }) : x.phase === 'draw' ? t('ui.now.draw') : t('ui.now.end');
 
   return (
     <div className={b('work wrap')} data-t={tab}>
@@ -313,7 +310,7 @@ const CreatePage: React.FC = () => {
               <div className="bm-body">
                 <p className={m.bad ? 'bm-err' : ''}>{nb(m.text)}</p>
                 {m.retry && i === session.msgs.length - 1 && <div><button className={b('btn soft')} onClick={() => submit(m.retry)}>{t('ui.retry')}</button></div>}
-                {m.undo && i === session.msgs.length - 1 && <div><button className={b('btn soft')} onClick={() => { patchCourse(m.undo!.id, () => m.undo!); patchSession(sid, (s) => ({ msgs: s.msgs.map((k) => (k.id === m.id ? { ...k, undo: undefined, text: t('ui.undone') } : k)) })); }}><Undo2 size={18} />{t('ui.undo')}</button></div>}
+                {m.undo && i === session.msgs.length - 1 && <div><button className={b('btn soft')} onClick={() => { patchCourse(m.undo!.id, (c) => goBack(m.undo!, c)); patchSession(sid, (s) => ({ msgs: s.msgs.map((k) => (k.id === m.id ? { ...k, undo: undefined, text: t('ui.undone') } : k)) })); }}><Undo2 size={18} />{t('ui.undo')}</button></div>}
               </div>
             </div>
             {!!m.suggestions?.length && i === session.msgs.length - 1 && !session.thinking && (
@@ -321,7 +318,7 @@ const CreatePage: React.FC = () => {
             )}
           </React.Fragment>
         )))}
-        {session.thinking && <div className="bm-said"><Mark size={34} think /><span className="bm-dots3" role="status" aria-label={t('ui.thinking')}><i /><i /><i /></span></div>}
+        {session.thinking && <div className="bm-said"><Mark size={34} think />{session.draft?.text ? <div className="bm-body" aria-live="off"><p>{nb(session.draft.text)}</p></div> : <span className="bm-dots3" role="status" aria-label={t('ui.thinking')}><i /><i /><i /></span>}</div>}
         {session.mail && <MailCard plan={session.mail} ready={!x} onChange={onMail} />}
       </section>
 
@@ -329,13 +326,13 @@ const CreatePage: React.FC = () => {
         {asking && (
           <>
             <div className="bm-stat"><div><p className="bm-big">{nb(session.topic)}</p><p className="bm-dim">{t('ui.willFill')}</p></div></div>
-            <Tower floors={floorsOf(undefined, null)} ears={[0, 0]} auto={session.auto} />
+            <Tower floors={planFloors(session.draft?.titles)} ears={[0, 0]} auto={session.auto} />
           </>
         )}
         {course && x && (
           <>
             <div className="bm-stat"><div role="status"><p className="bm-big">{nb(now)}</p><p className="bm-dim">{nb(course.title)}</p></div></div>
-            <Tower floors={floorsOf(course, x)} ears={[x.media[0] / x.media[1], x.phase === 'end' ? 1 : x.phase === 'quiz' ? 0.5 : 0]} end={x.phase === 'end'} auto={session.auto} />
+            <Tower floors={floorsOf(course, x)} ears={[Math.min(1, (x.media[0] / x.media[1]) * 2), x.phase === 'end' ? 1 : Math.max(0, (x.media[0] / x.media[1]) * 2 - 1)]} end={x.phase === 'end'} auto={session.auto} />
           </>
         )}
         {course && !x && (
@@ -351,6 +348,7 @@ const CreatePage: React.FC = () => {
         {x ? (
           <div className={b('d-play solo')}>
             <div className="bm-mid"><span>{t('ui.lessonsWritten', { n: count, total })}</span><Bricks total={Math.max(1, total)} done={(i) => i < count} /></div>
+            {x.done.length > 0 && x.phase !== 'end' && course && <button className={b('btn soft')} onClick={() => go(`/learn/${course.id}`)}>{t('ui.readNow')}</button>}
             <button className="bm-btn" onClick={halt} disabled={x.phase === 'end'}>{t('ui.stop')}</button>
           </div>
         ) : (

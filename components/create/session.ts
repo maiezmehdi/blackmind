@@ -2,12 +2,12 @@ import { useSyncExternalStore } from 'react';
 import { ContentBlock, Course } from '../../types';
 import { uid } from '../../lib/b';
 import { flat } from '../../lib/course';
-import { buildCourse, ChatTurn, Plan } from '../../services/courseBuilder';
+import { buildCourse, ChatTurn, Draft, Plan } from '../../services/courseBuilder';
 import { mapBlock, mapLesson } from './courseEdit';
 import type { MailPlan } from './Sheets';
 
 export interface Msg { id: string; me?: boolean; text: string; suggestions?: string[]; bad?: boolean; retry?: string; undo?: Course }
-export interface Build { phase: 'write' | 'draw' | 'quiz' | 'end'; busy: string[]; done: string[]; failed: string[]; media: [number, number]; writing: string }
+export interface Build { phase: 'write' | 'draw' | 'end'; busy: string[]; done: string[]; failed: string[]; media: [number, number]; writing: string }
 export interface Session {
   id: string; // the draft id, then the course id
   topic: string;
@@ -16,6 +16,7 @@ export interface Session {
   source?: { name: string; text: string };
   msgs: Msg[];
   thinking: boolean;
+  draft?: Draft; // the plan as it is being written
   build: Build | null;
   mail: MailPlan | null;
   fresh: boolean;
@@ -65,7 +66,7 @@ export const begin = (id: string): AbortController => { controls.get(id)?.abort(
 export interface BuildEnd { course: Course; written: number; failed: number; error?: any; stopped: boolean }
 
 export const runBuild = async (start: Course, plan: Plan, o: {
-  lang: string; source?: string; patch: (id: string, f: (c: Course) => Course) => void; finalTitle: string;
+  lang: string; source?: string; patch: (id: string, f: (c: Course) => Course) => void; finalTitle: string; patience?: number;
 }): Promise<BuildEnd> => {
   const id = start.id;
   const ctrl = begin(id);
@@ -78,7 +79,7 @@ export const runBuild = async (start: Course, plan: Plan, o: {
   patchSession(id, { build: { phase: 'write', busy: [], done: [], failed: [], media: [0, 1], writing: '' } });
   try {
     const r = await buildCourse(start, plan, {
-      lang: o.lang, source: o.source, signal: ctrl.signal,
+      lang: o.lang, source: o.source, signal: ctrl.signal, patience: o.patience,
       onPhase: (phase) => step(() => ({ phase })),
       onLessonStart: (l) => step((x) => ({ busy: [...x.busy, l], writing: title(l) })),
       onLesson: (l, content: ContentBlock[] | null) => {

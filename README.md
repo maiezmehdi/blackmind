@@ -13,10 +13,11 @@ a marketplace, workspaces, progress tracking and a live AI assistant.
    ```bash
    npm install
    ```
-2. Create a `.env.local` file (see `.env.example`) and set your Qwen API key:
+2. Create a `.env.local` file (see `.env.example`) and set your keys. One for text, one
+   for images; the same Gemini key can serve for both:
    ```bash
-   QWEN_API_KEY=your_qwen_api_key_here
-   # optional: QWEN_BASE_URL / QWEN_MODEL to target OpenRouter or SiliconFlow
+   GEMINI_TEXT_KEY=
+   GEMINI_IMAGE_KEY=
    ```
 3. Start the dev server:
    ```bash
@@ -41,16 +42,10 @@ are required.
    - **Build Command:** `npm run build`
    - **Output Directory:** `dist`
 2. Under **Project Settings → Environment Variables**, add:
-   - `QWEN_API_KEY` = your Qwen API key
-   - *(optional)* `QWEN_BASE_URL` / `QWEN_MODEL` to use OpenRouter or SiliconFlow
-     instead of the default DashScope endpoint (see `.env.example`).
+   - `GEMINI_TEXT_KEY` = the Gemini key that writes
+   - `GEMINI_IMAGE_KEY` = the Gemini key that draws (billing required by Google;
+     without it a free picture service is used)
 3. Deploy.
 
-> Note: text generation uses Qwen (OpenAI-compatible API); images use the free
-> Pollinations service; voice input and read-aloud use the browser's built-in
-> Web Speech APIs — so the app runs with no billing.
->
-> The Qwen key is inlined into the client bundle at build time, so it is visible
-> to anyone who inspects the shipped JavaScript. Use a key that is
-> restricted/limited accordingly, or move the calls behind a server function if
-> you need to keep the key private.
+> The keys are read by the server functions in `api/` and never reach the
+> browser. Set a spending limit on any key that has billing enabled.

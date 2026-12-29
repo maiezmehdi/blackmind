@@ -1,6 +1,7 @@
-import React, { useState, useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { X, BoxSelect, Maximize2, Download } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { loadModelViewer } from '../lib/cdn';
 import { downloadMedia, mediaFilename } from '../services/download';
 
 interface ArModelBlockProps {
@@ -19,6 +20,7 @@ const readModel = (file: File, done: (url: string) => void) => {
 const ArModelBlock: React.FC<ArModelBlockProps> = ({ value, onUpload, isEditable }) => {
   const { t } = useLanguage();
   const [isDragging, setIsDragging] = useState(false);
+  useEffect(() => { if (value) loadModelViewer().catch((e) => console.warn('[3d]', e.message)); }, [value]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();

@@ -39,6 +39,17 @@ export const moveBlock = (l: Lesson, id: string, by: number): Lesson => {
   return { ...l, content };
 };
 
+// Undo, without losing the pictures that arrived in the meantime.
+export const goBack = (before: Course, now: Course): Course => {
+  const late = new Map(flat(now).flatMap(({ lesson }) => lesson.content.map((x) => [x.id, x.value] as const)));
+  const waiting = (x: ContentBlock) => (x.type === 'image' && !x.value) || (x.type === 'video' && !!x.value?.query);
+  return {
+    ...before,
+    image: before.image?.startsWith('seed:') ? now.image : before.image,
+    modules: before.modules.map((m) => ({ ...m, lessons: m.lessons.map((l) => ({ ...l, content: l.content.map((x) => (waiting(x) && late.get(x.id) ? { ...x, value: late.get(x.id) } : x)) })) })),
+  };
+};
+
 export const BLANK: Partial<Record<BlockType, any>> = {
   text: '',
   image: '',

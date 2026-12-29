@@ -11,7 +11,7 @@ import { useRemoveCourse } from '../shell/CourseCard';
 import { Confirm, Menu } from '../shell/Overlays';
 import { useShell } from '../shell/ShellContext';
 import BlockEditor, { Passage } from './BlockEditor';
-import { BLANK, dropLesson, dropModule, insertLesson, mapBlock, mapLesson, mapModule, moveBlock, moveLesson, newLesson, newModule } from './courseEdit';
+import { goBack, BLANK, dropLesson, dropModule, insertLesson, mapBlock, mapLesson, mapModule, moveBlock, moveLesson, newLesson, newModule } from './courseEdit';
 import { AddSheet, EmailSheet, ExportSheet, SellSheet, WorkspaceSheet } from './Sheets';
 
 interface Props {
@@ -53,7 +53,7 @@ const Editor: React.FC<Props> = ({ course, lang, busy, fresh, change, onWrite, o
         const before = latest.current;
         const out = await refineText(passage.text, `${instruction} This is a passage taken from a longer text: keep its form (a phrase stays a phrase) and add no title.`, lang);
         if (!out || !passage.put(out)) throw new Error('passage lost');
-        toast(t('ui.textChanged'), () => change(() => before));
+        toast(t('ui.textChanged'), () => change((c) => goBack(before, c)));
         mark(x.id, false);
         return;
       }

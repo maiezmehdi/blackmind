@@ -10,12 +10,14 @@ import Art from '../components/brand/Art';
 import Party from '../components/brand/Party';
 import { Bricks, Words } from '../components/brand/Words';
 import { LessonView } from '../components/lesson/Blocks';
+import { useSession } from '../components/create/session';
 import { DockSlot, useShell } from '../components/shell/ShellContext';
 
 const Reader: React.FC<{ course: Course }> = ({ course }) => {
   const { completeLesson, patchCourse, remixCourse, accessibility, language, t } = useCourseContext();
   const { go, toast } = useShell();
   const lessons = flat(course);
+  const writing = !!useSession(course.id)?.build; // being written while it is read
   const [at, setAt] = useState(() => resumeIndex(course));
   const [passed, setPassed] = useState<Set<string>>(new Set());
   const [fill, setFill] = useState(0.02);
@@ -78,6 +80,7 @@ const Reader: React.FC<{ course: Course }> = ({ course }) => {
       return;
     }
     completeLesson(course.id, lesson.id);
+    if (last && writing) { go(`/create?editId=${course.id}`); return; }
     if (!last) { show(i + 1); return; }
     const left = lessons.findIndex((x) => x.lesson.id !== lesson.id && !done.has(x.lesson.id) && !x.lesson.pending);
     if (left >= 0) { show(left); toast(t('ui.lessonsLeft')); } else setParty(true);
@@ -126,7 +129,9 @@ const Reader: React.FC<{ course: Course }> = ({ course }) => {
               {course.allowRemix && <button className={b('btn soft')} onClick={remix}><Copy size={18} />{t('learn.remix')}</button>}
             </div>
           </div>
-          {lesson.pending
+          {lesson.pending && writing
+            ? <div className="bm-empty" role="status"><p className="bm-h3">{t('ui.beingWritten')}</p>{lesson.goal && <p className="bm-dim">{nb(lesson.goal)}</p>}</div>
+            : lesson.pending
             ? <div className="bm-empty"><p className="bm-h3">{t('ui.notWritten')}</p>{lesson.goal && <p className="bm-dim">{nb(lesson.goal)}</p>}<button className="bm-btn" onClick={() => go(`/create?editId=${course.id}`)}>{t('ui.openEditor')}</button></div>
             : <LessonView lesson={lesson} course={course} onQuizDone={quizDone} />}
         </article>

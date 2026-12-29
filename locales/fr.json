@@ -19,7 +19,7 @@
     "privacyTitle": "Votre vie privée, par conception",
     "privacyIntro": "Voici, simplement, ce que Blackmind fait de vos données :",
     "privacyPoint1": "Vos cours et préférences sont enregistrés dans votre navigateur, pas sur nos serveurs.",
-    "privacyPoint2": "Générer un cours envoie votre texte à un fournisseur d’IA (Google Gemini, avec un service de secours) pour produire le contenu.",
+    "privacyPoint2": "Générer un cours envoie votre texte à un fournisseur d’IA (Google Gemini, et un service gratuit pour certaines images) pour produire le contenu.",
     "privacyPoint3": "Un e-mail n’est envoyé que si vous le demandez, par exemple pour partager un cours.",
     "privacyAck": "J'ai compris"
   },
@@ -426,7 +426,6 @@
     "now": {
       "write": "J’écris : {title}",
       "draw": "Je prépare les images et les vidéos",
-      "quiz": "Je prépare le quiz final",
       "end": "C’est prêt"
     },
     "view": "Affichage",
@@ -554,6 +553,9 @@
       "friendly": "Amical",
       "academic": "Académique",
       "persuasive": "Persuasif"
-    }
+    },
+    "aiDay": "Le quota gratuit de l’IA est épuisé pour aujourd’hui. Il se recharge chaque nuit.",
+    "readNow": "Lire en attendant",
+    "beingWritten": "Blackmind écrit cette leçon. Elle va apparaître ici."
   }
 }
